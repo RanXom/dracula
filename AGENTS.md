@@ -29,7 +29,7 @@ The plan, research and decision log live outside this repository in `/home/ranxo
 - `bench/loadgen/` - Go loadgen module. `bench/*.py` and `bench/*.sh` are the runners and report tools; `bench/longrun.py` runs pinned-host idle, soak and overload checks.
 - `tests/system/run.py` - builds examples and runs real-binary system scenarios.
 - `scripts/check.sh`, `scripts/system.sh`, `scripts/hardening.sh`, `scripts/audit.sh`, `scripts/bench.sh`, `scripts/release_check.sh` - common gates; `scripts/dev.sh` is an optional file-change polling loop.
-- `site/` - Astro 7 + Starlight documentation site: `src/content/docs/` pages, `src/blood-grammar.mjs` (Blood syntax highlighting), custom CSS, `scripts/gen-llms.mjs` (`llms.txt`, `llms-full.txt`, raw Markdown), `scripts/check-links.mjs`, `Dockerfile` + `nginx.conf` for Coolify/static hosting, and `README.md` deployment notes.
+- `site/` - Astro 7 + Starlight documentation site: `src/content/docs/` pages, `src/blood-grammar.mjs` (Blood syntax highlighting), custom CSS, `src/components/PageTitle.astro` (Copy Markdown/raw controls), `src/pages/raw/[...slug].md.ts` (raw Markdown endpoints), `src/assets/logo.svg` + `public/favicon.svg`, `scripts/gen-llms.mjs` (`llms.txt`, `llms-full.txt`), `scripts/check-links.mjs`, `Dockerfile` + `nginx.conf` for Coolify/static hosting, and `README.md` deployment notes.
 - `.github/workflows/ci.yml` - CI on every push/PR: Blood check/tests/lint/audit, real-binary system suite, Python/Go tooling tests, docs site build/link check/Docker smoke, and a PR summary comment bot. `.github/workflows/release.yml` - full `scripts/release_check.sh` + docs site checks on `v*` tags/manual dispatch. Actions are pinned to commit SHAs.
 
 ## Workflow

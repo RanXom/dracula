@@ -1,5 +1,24 @@
 # Dracula release notes
 
+## v0.8.2 - 2027-01-09
+
+### What changed
+
+- Added **Copy Markdown** controls on every documentation page. `site/src/components/PageTitle.astro` overrides Starlight's page title to render a compact "Copy Markdown" button plus a raw-file link; the button fetches `/raw/<slug>.md` and copies clean Markdown (title, description, body; no frontmatter) with a clipboard fallback and "Copied"/"Copy failed" state.
+- Added `site/src/pages/raw/[...slug].md.ts` static Markdown endpoints for all docs pages, generated from content-collection IDs at build time (also available in dev). `scripts/gen-llms.mjs` now verifies these `/raw/...md` files exist and no longer overwrites them; `llms.txt` raw links point at the same canonical Markdown.
+- Reworked the landing page (`site/src/content/docs/index.mdx` + `site/src/styles/custom.css`): two-column hero with a syntax-highlighted `hello.blood` panel, quickstart strip, six-card feature grid with wipe-on-red accents, full server example, refined stats strip, guide links and principles. Removed the old staggered card layout and local `Inter` font reference in favor of a system UI stack.
+- Added a minimalist Dracula logo: two slanted red eyes (with dark pupils and highlights) and two white fangs on a transparent background (`site/src/assets/logo.svg`; same mark as `site/public/favicon.svg`). Used as the site header logo, hero mark/panel image, favicon and README logo.
+- Fixed reported crossed-out homepage text: the deployed HTML/CSS never contained `line-through`, so `custom.css` now uses a robust system font stack instead of an unloaded local `Inter` reference and adds a structural `text-decoration: none` guard (restoring underlines only on inline documentation links). Hard-refresh or test in a clean profile if an old cached stylesheet/browser extension persists.
+- Refreshed README top with centered logo, tagline, navigation links and flat-square status badges (CI, latest release, Blood 0.0.23, MIT license, docs online); removed inline version prose in favor of the live release badge and added the hosted docs URL. Updated `site/README.md` and `AGENTS.md` for raw endpoints, copy controls and logo assets.
+- Bumped package version to `0.8.2`. No runtime library or public API changes; no new dependencies; 321 Blood tests unchanged.
+
+### Verification
+
+- `cd site && bun run build && bun run check-links`: 16 pages built, raw Markdown endpoints verified, zero broken internal links.
+- Playwright headless browser checks: landing renders with no text decoration; docs page title shows the copy controls; clicking "Copy Markdown" copies the full clean Markdown (`# Testing`, 8,440 chars) and label changes to "Copied"; `/raw/guides/testing.md` serves Markdown.
+- Workflow CI previously verified in v0.8.1; this release's push/tag reruns covered by the same CI and release-gate workflows.
+- `scripts/release_check.sh` green; runtime paths unchanged from v0.8.0/v0.8.1.
+
 ## v0.8.1 - 2027-01-08
 
 ### What changed

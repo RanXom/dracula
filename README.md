@@ -1,8 +1,18 @@
-# Dracula
+<div align="center">
+  <img src="site/src/assets/logo.svg" alt="Dracula" width="112" height="112">
+  <h1>Dracula</h1>
+  <p>A small, fast Express/Hono-style web framework for Blood, built on <code>pkg/http</code>.</p>
+  <p>
+    <a href="https://github.com/RanXom/dracula/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/RanXom/dracula/ci.yml?branch=main&amp;label=ci&amp;style=flat-square&amp;color=b91c1c" alt="CI status"></a>
+    <a href="https://github.com/RanXom/dracula/releases"><img src="https://img.shields.io/github/v/tag/RanXom/dracula?sort=semver&amp;label=release&amp;style=flat-square&amp;color=b91c1c" alt="Latest release"></a>
+    <a href="package.blood"><img src="https://img.shields.io/badge/Blood-0.0.23-b91c1c?style=flat-square" alt="Blood 0.0.23"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b91c1c?style=flat-square" alt="MIT license"></a>
+    <a href="https://dracula-docs.shizain.me"><img src="https://img.shields.io/badge/docs-online-b91c1c?style=flat-square" alt="Documentation"></a>
+  </p>
+  <p><a href="https://dracula-docs.shizain.me">Documentation</a> · <a href="https://dracula-docs.shizain.me/getting-started/">Getting started</a> · <a href="https://dracula-docs.shizain.me/guides/examples/">Examples</a> · <a href="https://dracula-docs.shizain.me/reference/api/">API reference</a></p>
+</div>
 
-Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.8.1`.
-
-It gives small services the ergonomics of route tables, handlers, middleware, JSON helpers, shared state and graceful shutdown while keeping the framework surface small and bounded. Parsing, deadlines, body limits, framing and drain stay in `pkg/http`.
+Dracula gives small services the ergonomics of route tables, handlers, middleware, JSON helpers, shared state and graceful shutdown while keeping the framework surface small and bounded. Parsing, deadlines, body limits, framing and drain stay in `pkg/http`.
 
 ## Highlights
 
@@ -316,12 +326,12 @@ The 90% raw-goodput and 2 us p50-delta targets were missed; see the release note
 
 ## Documentation
 
-- Web documentation site: `site/` (Astro + Starlight); local dev with `cd site && bun run dev`. Deploy as a static Docker image on Coolify/aether (see [site/README.md](site/README.md)).
+- [Documentation site](https://dracula-docs.shizain.me) - hosted docs with guides, API reference, raw Markdown copy controls and `/llms.txt` for agents; source lives in `site/` (Astro + Starlight, Bun). Local dev: `cd site && bun run dev`; deploy via `site/Dockerfile` on Coolify (see [site/README.md](site/README.md)).
 - [docs/public-api.md](docs/public-api.md) - routes, handlers, middleware, request/response helpers, config, contracts, testing and escape hatches.
 - [docs/testing.md](docs/testing.md) - in-memory requests/sessions, assertions, socket fixtures, service mocks and contract tests.
 - [docs/migration.md](docs/migration.md) - pure to effectful to direct `pkg/http`, Express/Hono mapping and escape-hatch answers.
 - [docs/examples.md](docs/examples.md) - runnable example gallery and system coverage.
-- [CHANGELOG.md](CHANGELOG.md) - `v0.8.1` and earlier release notes, verification and measured results.
+- [CHANGELOG.md](CHANGELOG.md) - release notes, verification and measured results.
 - [AGENTS.md](AGENTS.md) - repository layout, tooling and workflow notes for agents.
 
 ## License
