@@ -1,5 +1,28 @@
 # Dracula release notes
 
+## v0.4.0 - 2027-01-03
+
+### What changed
+
+- Added streaming bridge helpers over `pkg/http` `http.Exchange`: `serve_streaming`, `serve_streaming_on` and `call_streaming` with Dracula `Config` mapping, SIGINT/SIGTERM drain, route-conflict mapping to `BuildError`, and loopback/reuseport bind.
+- Added `sse_config` defaults (256 KiB queue, 15 s heartbeat, 30 s write timeout) and `sse_retry` formatting helper; documented live `Outcome.Sse` + `SseHub` fan-out, bounded queues, overflow close, and cleanup.
+- Added `websocket_accept(req) -> Option<ResponseHead>` for RFC 6455 handshake validation and 101 head construction, using `Outcome.Upgrade` + `on_upgrade` handoff with pkg/http `DetachedConn`/`Duplex`/frame codec.
+- Added `examples/streaming`: `/api` group, auth wrapper layer, chunked Pull `/chunks`, live SSE `/events` + `/notify`/`/notify-big`, subscriber cleanup, and WebSocket handshake/echo `/ws`.
+- Added real-binary streaming system scenario: auth 401, chunked body, SSE event/id delivery + disconnect cleanup, slow-client queue overflow (`Request` queue 4 KiB vs 16 KiB frame; RSS 3,008 KiB), WebSocket 101/echo/unauthorized rejection, and SIGTERM drain with an open SSE stream.
+- Added 7 tests (6 streaming helper tests + 1 streaming example in-memory test).
+
+### Known gaps recorded honestly
+
+- Live streaming request bodies remain blocked on pkg/http wiring `BodyPlan.Pipe`/live `BodyIO` above raw `Conn`; global `Config.max_body`/chunked caps still apply.
+- `sse_retry` formatting exists, but pkg/http `SseFrame`/`SseWriter` expose no retry field; Exchange `Outcome.Sse` cannot emit `retry:` automatically yet.
+- WebSocket delivery is handshake + detached frame handoff (example echoes one early frame); persistent session loop, fragmentation, client masking enforcement, ping/pong, close handshake and WS idle limits remain user code in v0.4.
+- TLS upgrades return 501 in pkg/http Exchange; cleartext HTTP/1.1 only.
+
+### Verification
+
+- `blood check .`, `blood test .` (248 tests), `blood lint .` (0 findings), `scripts/audit.sh`.
+- `scripts/release_check.sh`: seeded hardening, fuzz seeds, Go/Python tests, full system suite including streaming scenario, microbenchmarks, load smoke.
+
 ## v0.3.0 - 2027-01-02
 
 ### What changed
