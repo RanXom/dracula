@@ -97,8 +97,7 @@ await fs.writeFile(path.join(distDir, 'llms-full.txt'), full);
 for (const doc of docs) {
 	if (!doc.raw || doc.slug === '') continue;
 	const rawPath = path.join(distDir, 'raw', `${doc.slug}.md`);
-	await fs.mkdir(path.dirname(rawPath), { recursive: true });
-	await fs.writeFile(rawPath, doc.source);
+	await fs.access(rawPath);
 }
 
-console.log(`wrote llms.txt, llms-full.txt (${docs.length} pages) and raw markdown`);
+console.log(`wrote llms.txt and llms-full.txt (${docs.length} pages); raw Markdown endpoints present`);
