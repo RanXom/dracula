@@ -1,7 +1,7 @@
 # Dracula repository guide
 
 Dracula is a small web framework written in Blood (`package.blood` + `.blood` files).
-The plan, research and decision log live outside this repository in `/home/ranxom/dev/Projects/dracula-docs`. Repository-facing documents live in `README.md`, `CHANGELOG.md`, `docs/public-api.md`, `docs/testing.md`, `docs/migration.md`, `docs/examples.md` and `LICENSE`.
+The plan, research and decision log live outside this repository in `/home/ranxom/dev/Projects/dracula-docs`. Repository-facing documents live in `README.md`, `CHANGELOG.md`, `docs/public-api.md`, `docs/testing.md`, `docs/migration.md`, `docs/examples.md`, `site/` and `LICENSE`.
 
 ## Language and tools
 
@@ -9,6 +9,7 @@ The plan, research and decision log live outside this repository in `/home/ranxo
 - `blood check .` and `blood test .` auto-sync disk edits. `blood lint .` runs the lint rules allowed by `blood-lint.json`; only `unwired_export` remains allowed because the public framework API is intentionally exported even without in-repo callers. Catch arms must name failure types instead of using a catch-all.
 - Keep compiler and test workers bounded: `BLOOD_JOBS=4 BLOOD_THREADS=4 MAKEFLAGS=-j4 GOMAXPROCS=4` (the scripts default to this).
 - `blood test` targets that need sockets use `std.sys.Net.Live`/`PoolTasks`; see `src/tests/socket/socket_tests.blood`.
+- Docs site (`site/`) uses Bun 1.5+: `cd site && bun install --frozen-lockfile && bun run build && bun run check-links` (no Node required; do not add `package-lock.json`).
 
 ## Layout
 
@@ -28,9 +29,11 @@ The plan, research and decision log live outside this repository in `/home/ranxo
 - `bench/loadgen/` - Go loadgen module. `bench/*.py` and `bench/*.sh` are the runners and report tools; `bench/longrun.py` runs pinned-host idle, soak and overload checks.
 - `tests/system/run.py` - builds examples and runs real-binary system scenarios.
 - `scripts/check.sh`, `scripts/system.sh`, `scripts/hardening.sh`, `scripts/audit.sh`, `scripts/bench.sh`, `scripts/release_check.sh` - common gates; `scripts/dev.sh` is an optional file-change polling loop.
+- `site/` - Astro 7 + Starlight documentation site: `src/content/docs/` pages, `src/blood-grammar.mjs` (Blood syntax highlighting), custom CSS, `scripts/gen-llms.mjs` (`llms.txt`, `llms-full.txt`, raw Markdown), `scripts/check-links.mjs`, `Dockerfile` + `nginx.conf` for Coolify/static hosting, and `README.md` deployment notes.
+- `.github/workflows/ci.yml` - CI on every push/PR: Blood check/tests/lint/audit, real-binary system suite, Python/Go tooling tests, docs site build/link check/Docker smoke, and a PR summary comment bot. `.github/workflows/release.yml` - full `scripts/release_check.sh` + docs site checks on `v*` tags/manual dispatch. Actions are pinned to commit SHAs.
 
 ## Workflow
 
 - TDD: add a failing test, implement, run focused test, then `blood check .` and `blood test .` before committing.
 - Branches are long-lived per feature, merged with `--no-ff`, never deleted. Origin is the self-hosted cgit server (`git@git.shizain.me:dracula.git`), with GitHub kept as a mirror. Commit timestamps follow the approved schedule; use `dracula-docs` tooling for pacing.
-- Long-form design notes stay in `dracula-docs`. Keep repository-facing docs in `README.md`, `CHANGELOG.md`, `docs/public-api.md`, `docs/testing.md`, `docs/migration.md` and `docs/examples.md`; code comments explain contracts in one or two sentences.
+- Long-form design notes stay in `dracula-docs`. Keep repository-facing docs in `README.md`, `CHANGELOG.md`, `docs/public-api.md`, `docs/testing.md`, `docs/migration.md`, `docs/examples.md` and `site/`; code comments explain contracts in one or two sentences.
