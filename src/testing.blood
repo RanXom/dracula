@@ -1,0 +1,233 @@
+/// Extra test helpers: multi-request sessions over pure `App<S>`, raw socket exchange fixtures and
+/// a capturing `std.Log` mock layer with a control service. Request builders/assertions live in
+/// `test_response.blood` beside `TestResponse`.
+namespace dracula
+
+pub const MAX_SESSION_COOKIES: u64 = 64u64;
+pub const MAX_TEST_SOCKET_RESPONSE_BYTES: u64 = 1_048_576u64;
+pub const MAX_CAPTURED_LOG_RECORDS: u64 = 256u64;
+
+/// Cookie-maintaining in-memory session over a pure `App<S>`. Cookies received from
+/// `Set-Cookie` are replayed on following requests (bounded to [[MAX_SESSION_COOKIES]]); an empty
+/// value or `Max-Age=0` removes a cookie. Close with [[TestSession.close]].
+pub linear struct TestSession<S> {
+    priv app: App<S>,
+    priv cookies: Vec<(str, str)>,
+}
+
+pub fn TestSession.new<S: std.Portable>(move app: App<S>) -> TestSession<S> {
+    TestSession { app, cookies: [] }
+}
+
+pub fn TestSession.close<S: std.Portable>(move s: TestSession<S>) {
+    let TestSession { app, cookies: _ } = move s
+    App.close(move app)
+}
+
+/// Current session cookie value for `name`, if any.
+pub fn TestSession.cookie<S: std.Portable>(s: TestSession<S>, name: str) -> Option<str> {
+    for (k, v) in s.cookies {
+        if k == name { return Option.Some(v.clone()) }
+    }
+    Option.None
+}
+
+/// Number of cookies currently held by the session.
+pub fn TestSession.cookie_count<S: std.Portable>(s: TestSession<S>) -> u64 {
+    s.cookies.len()
+}
+
+priv fn ts_cookie_pair(raw: str) -> Option<(str, str)> {
+    let first: str = match (try raw.find(";")) {
+        .Ok(at) => raw[0..at].clone(),
+        .Err(_) => raw.clone(),
+    }
+    let eq: u64 = match (try first.find("=")) {
+        .Ok(at) => at,
+        .Err(_) => return Option.None,
+    }
+    let name: str = std.text.trim(first[0..eq])
+    let value: str = std.text.trim(first[eq + 1u64..])
+    if name.len == 0u64 || name.len > 64u64 { return Option.None }
+    Option.Some((name, value))
+}
+
+priv fn contains_ignore_ascii_case(text: str, needle: str) -> bool {
+    if needle.len == 0u64 { return true }
+    if needle.len > text.len { return false }
+    let limit: u64 = text.len - needle.len
+    let i: u64 = 0u64
+    while i <= limit {
+        if std.bytes.eq_ignore_ascii_case(text[i..i + needle.len], 0u64, needle.len, needle) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn session_store_cookie(mut cookies: Vec<(str, str)>, name: str, value: str, raw: str) {
+    let remove: bool = value.len == 0u64 || contains_ignore_ascii_case(raw, "max-age=0")
+    let kept: Vec<(str, str)> = Vec.with_capacity(cookies.len() + 1u64)
+    let replaced: bool = false
+    for pair in cookies {
+        let (k, v): (str, str) = pair
+        if k == name {
+            if !remove {
+                kept.push((k.clone(), value.clone()))
+                replaced = true
+            }
+        } else {
+            kept.push((k.clone(), v.clone()))
+        }
+    }
+    if !remove && !replaced && kept.len() < MAX_SESSION_COOKIES {
+        kept.push((name.clone(), value.clone()))
+    }
+    cookies = kept
+}
+
+/// Sends `req` through the session, attaching session cookies and updating them from
+/// `Set-Cookie` response headers. Returns the response unchanged.
+pub fn TestSession.request<S: std.Portable>(mut s: TestSession<S>, move req: TestRequest) -> TestResponse fails { BuildError } {
+    let actual: TestRequest = req
+    for (name, value) in s.cookies {
+        actual = actual.cookie(name, value)
+    }
+    let response: TestResponse = App.call_request(mut s.app, move actual)?
+    let set_cookies: Vec<str> = response.headers("Set-Cookie")
+    for raw in set_cookies {
+        match ts_cookie_pair(raw) {
+            Option.Some((name, value)) => session_store_cookie(mut s.cookies, name, value, raw),
+            Option.None => (),
+        }
+    }
+    response
+}
+
+/// Convenience `GET` request through the session.
+pub fn TestSession.get<S: std.Portable>(mut s: TestSession<S>, target: str) -> TestResponse fails { BuildError } {
+    s.request(TestRequest.get(target))?
+}
+
+/// Convenience JSON `POST` request through the session.
+pub fn TestSession.post_json<S: std.Portable, T: std.Json>(mut s: TestSession<S>, target: str, value: T) -> TestResponse fails { BuildError } {
+    s.request(TestRequest.post(target).json(value))?
+}
+
+/// Opens a blocking TCP connection to `127.0.0.1:port` for raw socket tests. Caller closes the
+/// returned descriptor with `std.sys.Net.close_quiet`.
+pub fn socket_connect(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port), Option.None)?
+}
+
+/// Sends raw bytes to `127.0.0.1:port`, reads until EOF and returns UTF-8-lossy response text.
+/// Reading stops once [[MAX_TEST_SOCKET_RESPONSE_BYTES]] bytes have been collected.
+pub fn socket_exchange_bytes(port: u16, request: [u8]) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = socket_connect(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, request)?
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    while buf.len() < MAX_TEST_SOCKET_RESPONSE_BYTES {
+        let n: u64 = std.sys.Net.recv(fd, mut buf)?
+        if n == 0u64 { break }
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+/// Convenience [[socket_exchange_bytes]] for UTF-8 request text.
+pub fn socket_exchange(port: u16, request: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    socket_exchange_bytes(port, std.bytes.of_str(request).view_of())?
+}
+
+/// One captured structured log record rendered for assertions.
+pub struct LogRecord {
+    pub level: std.log.Level,
+    pub target: str,
+    pub message: str,
+    priv fields: Vec<(str, str)>,
+}
+
+/// First field value matching `key` (ASCII case-sensitive, as emitted), or `None`.
+pub fn LogRecord.field(r: LogRecord, key: str) -> Option<str> {
+    for (k, v) in r.fields {
+        if k == key { return Option.Some(v.clone()) }
+    }
+    Option.None
+}
+
+/// Number of fields on the log record.
+pub fn LogRecord.field_count(r: LogRecord) -> u64 {
+    r.fields.len()
+}
+
+/// Control service for [[LogCapture.Memory]].
+pub shareable service LogCapture {
+    fn records() -> Vec<LogRecord>;
+    fn count() -> u64;
+    fn clear();
+}
+
+priv fn log_field_pair(f: std.log.Field) -> (str, str) {
+    match f {
+        .Str(k, v) => (k.to_owned(), v.to_owned()),
+        .Int(k, v) => {
+            let s: str = std.text.with_capacity(24u64)
+            s.push_i64(v)
+            (k.to_owned(), s)
+        },
+        .Uint(k, v) => {
+            let s: str = std.text.with_capacity(24u64)
+            s.push_u64(v)
+            (k.to_owned(), s)
+        },
+        .Float(k, v) => {
+            let s: str = std.text.with_capacity(32u64)
+            std.text.push_f64_shortest(mut s, v)
+            (k.to_owned(), s)
+        },
+        .Bool(k, v) => (k.to_owned(), if v { "true" } else { "false" }),
+    }
+}
+
+/// Capturing `std.Log` mock for tests. `provide { LogCapture.Memory }` supplies both `std.Log`
+/// and `LogCapture`; records are bounded to [[MAX_CAPTURED_LOG_RECORDS]] (new records are dropped
+/// at the cap). Spans are accepted but not captured (`begin_span` returns `None`).
+pub layer LogCapture.Memory: std.Log, LogCapture {
+    let captured: std.sync.Shared<std.sync.Mutex<Vec<LogRecord>>> = std.sync.Shared.new_mutex<Vec<LogRecord>>([])
+
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+
+    fn emit(level: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        std.sync.Shared.with_mutex(captured, { mut list => {
+            if list.len() >= MAX_CAPTURED_LOG_RECORDS { return }
+            let pairs: Vec<(str, str)> = Vec.with_capacity(fields.len)
+            for f in fields { pairs.push(log_field_pair(f)) }
+            list.push(LogRecord { level, target: target.clone(), message: msg.clone(), fields: pairs })
+        } })
+    }
+
+    fn begin_span(
+        _level: std.log.Level,
+        _target: str,
+        _parent: Option<std.log.SpanContext>,
+        _name: str,
+        _fields: [std.log.Field],
+    ) -> Option<std.log.SpanOpen> { Option.None }
+
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+
+    fn records() -> Vec<LogRecord> {
+        std.sync.Shared.with_mutex(captured, { list => list.clone() })
+    }
+
+    fn count() -> u64 {
+        std.sync.Shared.with_mutex(captured, { list => list.len() })
+    }
+
+    fn clear() {
+        std.sync.Shared.with_mutex(captured, { mut list => list.clear() })
+    }
+}
