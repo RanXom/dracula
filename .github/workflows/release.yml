@@ -1,0 +1,60 @@
+name: Release gate
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-gate-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BLOOD_JOBS: 4
+  BLOOD_THREADS: 4
+  MAKEFLAGS: -j4
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+  GOMAXPROCS: 4
+
+jobs:
+  release-gate:
+    name: Full release gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Ensure Clang is available
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
+      - name: Setup Blood toolchain
+        uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
+        with:
+          version: '0.0.23'
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: bench/loadgen/go.mod
+          cache: false
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: Fetch locked packages
+        run: blood pkg fetch --frozen
+      - name: Build and check docs site
+        working-directory: site
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bun run check-links
+      - name: Run full release check
+        run: ./scripts/release_check.sh
