@@ -1,6 +1,6 @@
 # Public API
 
-This document defines the shipped v0.1 pure surface, the v0.2 effectful bridge, the v0.3 route composition surface, the v0.4 streaming bridge, the v0.5 worker/shard/supervisor surface, the v0.6 operations surface and the v0.7 web platform surface. Names and signatures match the code at tag `v0.7.0`; compiler-driven spellings are noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.7.
+This document defines the shipped v0.1 pure surface, the v0.2 effectful bridge, the v0.3 route composition surface, the v0.4 streaming bridge, the v0.5 worker/shard/supervisor surface, the v0.6 operations surface, the v0.7 web platform surface and the v0.8 contracts/tooling surface. Names and signatures match the code at tag `v0.8.0`; compiler-driven spellings are noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.8.
 
 ## Hello server
 
@@ -320,7 +320,7 @@ test "counter increments" {
 
 - `App.call` builds a real HTTP/1.1 request byte string, parses it with `pkg/http.next_request` under the default 1 MiB body cap, runs the same dispatch path, and pools the request buffer. Tests for custom `max_body` values run over real sockets with `Config.max_body`.
 - `headers` uses CRLF-separated lines such as `"Authorization: Bearer x\r\n"`; missing trailing CRLF is normalized. `body` adds `Content-Length`.
-- `TestResponse` methods: `status() -> u16`, `text() -> str`, `bytes() -> [u8]`, `header(name) -> Option<str>`, `json<T: std.Json>() -> T fails { BadJson }`.
+- `TestResponse` methods: `status() -> u16`, `text() -> str`, `bytes() -> [u8]`, `header(name) -> Option<str>`, `headers(name) -> Vec<str>` (wire order, repeated `Set-Cookie`), `is_ok() -> bool` (2xx), `json<T: std.Json>() -> T fails { BadJson }`; assertion helpers `assert_status(want)`, `assert_text(want)`, `assert_text_contains(needle)`, `assert_header(name, want)`, `assert_header_absent(name)` require `std.test.Asserts` (provided by tests). `App.call_request(move req: TestRequest)` drives the same seam from a fluent builder; see [Contracts and tooling (v0.8)](#contracts-and-tooling-v08).
 - `App.call` never opens a socket. Use it for unit and integration tests. Real-socket tests use `serve_on(listener, app, config)` with an ephemeral listener.
 
 ## Effectful handlers (v0.2)
@@ -560,6 +560,40 @@ provide {
 - **TLS and HTTP/2 are documented proxy-only.** `pkg/http` exposes experimental `BoundServer.run_tls*`/H2 server shells, but the pkg/http README and Blood package guide mark `std.crypto`, BLAKE3, TLS and anything built on them as early pre-alpha and unaudited, so v0.7 does not add a TLS listener or HTTP/2 composition path to core Dracula. Terminate TLS/HTTP2 at a reverse proxy and forward cleartext HTTP/1.1 to Dracula/Exchange; experimental users can compose `pkg/http` directly behind the documented escape hatch.
 - **Per-route body limits remain deferred.** Pure `App<S>` uses Dracula's own router and only passes global `Config.max_body` to pkg/http; attaching `http.BodyPlan` caps would require route-policy wiring into the pure router, and post-buffer checks would not prevent memory growth. Exchange layers can call `http.RouterBuilder.add_with_plan` with `BodyPlan.Buffer { max_bytes }` directly; pure apps use global `Config.max_body` until tightly integrated.
 
+## Contracts and tooling (v0.8)
+
+v0.8 makes contracts and tests cheap without adding a runtime generator or dependency. OpenAPI documents reuse `pkg/http`'s `Endpoint`/`openapi` schema code; typed clients and rich contracts come from the compiler-owned `@derive(http.Api)` derive already used by effectful services.
+
+### OpenAPI bridge
+
+- Pure `App<S>`:
+  - `App.route_summary(method, pattern, summary) -> bool` sets the OpenAPI summary on an existing route; `pattern` is the full pattern including any group prefix. `App.route_status(method, pattern, status) -> bool` sets the recorded success status (`100..599`); out-of-range values or unknown routes return `false`. These annotations only affect OpenAPI generation, never dispatch.
+  - `App.endpoints() -> Vec<http.Endpoint>` projects routes in registration order to `pkg/http` `Endpoint { method, path, summary, status, max_body: None }` rows (no route compilation). `App.openapi() -> str` calls `pkg/http.openapi` on those rows, producing an OpenAPI 3.1 JSON document with one path per pattern, one operation per method, summaries, success status reasons (`201`/`204`/...), and `operationId` derived by pkg/http's `http.derive.name_of` naming convention. Dracula named-route names are not emitted as custom operation IDs and no request/response schemas are inferred from pure handlers; use an effectful service for richer contracts. `App.openapi` does not validate/compile the route table (`finish`/`serve`/`call` do).
+  - Contract tests compare `app.openapi()` with `http.openapi([...])` over a hand-written `Vec<http.Endpoint>` table (`src/app/openapi_tests.blood`, `examples/notes/notes_tests.blood`).
+- Effectful `@derive(http.Api)`:
+  - `service Api` generates `Api.Http.contract() -> http.ApiContract` with `EndpointContract` rows (operation, method, path, status, summary, params, body plan, errors, response type) and `contract.openapi() -> str` (delegates to `http.openapi` via `ApiContract.to_endpoints`; summary-level OpenAPI today).
+  - Contract equality tests compare `contract.openapi()` with `http.openapi([...])` hand-written rows (`examples/notes_effect/notes_effect_tests.blood`).
+- Reuse rule: `Endpoint`, `EndpointContract`, `ApiContract`, `ParamIn`, `ParamContract` and `http.openapi` come from `pkg/http`; Dracula does not duplicate their schema types or JSON serializer.
+
+### Typed client path
+
+- The compiler owns codegen through `@derive(http.Api)`, so no separate Dracula generator CLI is shipped. For a service `NotesApi`, the derive emits `NotesApi.Http.Client { base: str }` with one typed method per operation (`fails { http.ClientError }`), `NotesApi.Http.Url {}` reverse builders, `NotesApi.Http.Route`, `NotesApi.Http.contract()`, `NotesApi.Http.App`/`handle`.
+- Serve the API through `dracula.serve_effectful`/`serve_effectful_on` and test generated clients in memory by providing `NotesApi.Http.App` and `http.Call.Loopback` (or point `base` at a live server). Success responses return typed values or `http.With<T>` (status/headers/body); non-2xx answers fail `http.ClientError.Response { status, .. }`.
+- See `examples/notes_effect/notes_effect_tests.blood` for typed client round trips, URL builder assertions and contract agreement.
+
+### Testing helpers
+
+- `TestRequest` + `App.call_request`:
+  - `TestRequest.new(method: Method, target: str)`, `get`, `post`, `put`, `patch`, `delete`, `head`, `options`.
+  - `header(name, value)` appends a validated header (`http.is_valid_header`), `bearer(token)` replaces `Authorization`, `cookie(name, value)` validates via RFC 6265 format and merges pairs into one `Cookie` header, `body_text(text)`, `body_bytes(bytes)`, `json(value)` (encodes and replaces `Content-Type: application/json`), `form_text(body)` (replaces `Content-Type: application/x-www-form-urlencoded`), `expect_continue()` (replaces `Expect: 100-continue`).
+  - `App.call_request(move req) -> TestResponse fails { BuildError }` shares `App.call`'s 1 MiB `CALL_MAX_BODY` limit and parser seam; invalid builder input (bad target/header/Bearer/cookie) yields a plain `400` `TestResponse`.
+- `TestResponse.headers(name) -> Vec<str>` returns all values in wire order (the first `content-type` comes from the body helper field); `is_ok()` checks 2xx; `assert_status`, `assert_text`, `assert_text_contains`, `assert_header`, `assert_header_absent` require `std.test.Asserts` (automatically provided inside `test` blocks). Existing `TestResponse` methods are unchanged.
+- `TestSession<S>`: linear session wrapping `App<S>`; `new(move app)`, `request(move req)`, `get(target)`, `post_json(value)`, `cookie(name) -> Option<str>`, `cookie_count()`, `close(move session)`. It attaches stored cookies (max `MAX_SESSION_COOKIES = 64`), updates from `Set-Cookie` response headers (replace by name, ignore new entries at cap), and removes cookies with empty value or `Max-Age=0`. `Set-Cookie` with multiple values is read through `TestResponse.headers`.
+- Socket fixtures: `socket_connect(port) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError }`; `socket_exchange(port, request: str) -> str` and `socket_exchange_bytes(port, request: [u8]) -> str` send raw bytes to `127.0.0.1:port`, read until EOF and return UTF-8-lossy text, stopping at `MAX_TEST_SOCKET_RESPONSE_BYTES = 1_048_576`. Compose with `serve_on`/`serve_*_on` in a task scope; close connected descriptors with `std.sys.Net.close_quiet`.
+- Service mocks: `provide` + layers is the mock seam; `LogCapture.Memory` implements both `std.Log` and `LogCapture` with bounded `LogRecord { level, target, message, fields }` storage (`MAX_CAPTURED_LOG_RECORDS = 256`; extra records dropped; spans accepted but not captured). `LogCapture.records()`, `count()`, `clear()`, `LogRecord.field(key)`/`field_count()` let tests assert structured logs without stdout parsing. Std layers (`MemFs`, `Clock.Test`, `Env.Test`, `Stdio.Capture`, `Test.TempDir`) cover common host mocks.
+- Docs: [docs/testing.md](testing.md) gives recipes; [docs/migration.md](migration.md) answers pure/effectful/direct-pkg/http escape-hatch questions with an Express/Hono mapping; [docs/examples.md](examples.md) catalogs every runnable example and its system coverage.
+- Optional developer loop: `scripts/dev.sh` watches source mtimes with `find -newer` and reruns `blood check .` + `blood test .`; it is outside the runtime package and adds no dependency.
+
 ## Escape hatches and limits
 
 ### Service-backed handlers (database, files, clock, outbound HTTP)
@@ -583,7 +617,7 @@ This boundary is a v0.2 product decision, not an oversight.
 - Peer addresses, TLS scheme or connection counts from the transport (pkg/http exposes none; forwarded trust is explicit hop config and `Metrics.set_connections` is caller-supplied).
 - Per-route body limits and custom body plans.
 
-Dracula v0.7 covers the pure route table, effectful `http.App` bridge, `http.Exchange` streaming bridge, bounded worker lane wrappers, pure `App<S>` shards, a supervisor example, the operations server (`serve_ops`) and web platform helpers (static files, cookies, forms/multipart, conditional/cache helpers, linear temp uploads). Live request-body streaming, persistent WebSocket sessions, built-in cookie crypto, compressed/TLS/HTTP2 listeners, preemptive/worker timeouts, per-route body limits, sharded Exchange helpers and broader protocol features remain follow-ups.
+Dracula v0.8 covers the pure route table, effectful `http.App` bridge, `http.Exchange` streaming bridge, bounded worker lane wrappers, pure `App<S>` shards, a supervisor example, the operations server (`serve_ops`), web platform helpers (static files, cookies, forms/multipart, conditional/cache helpers, linear temp uploads) and contracts/tooling (pure/effectful OpenAPI summaries, compiler-generated typed clients, expanded test helpers and migration/example/testing guides). Live request-body streaming, persistent WebSocket sessions, built-in cookie crypto, compressed/TLS/HTTP2 listeners, preemptive/worker timeouts, per-route body limits, sharded Exchange helpers and broader protocol features remain follow-ups.
 
 ## Naming and style
 
