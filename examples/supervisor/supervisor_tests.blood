@@ -1,0 +1,10 @@
+namespace example.supervisor
+
+test "restart backoff doubles and caps at five seconds" {
+    assert backoff_next(0u64) == 100u64
+    assert backoff_next(100u64) == 200u64
+    assert backoff_next(1_600u64) == 3_200u64
+    assert backoff_next(3_200u64) == 5_000u64
+    assert backoff_next(5_000u64) == 5_000u64
+    assert backoff_next(99_000u64) == 5_000u64
+}

@@ -1,0 +1,35 @@
+/// Worker server supervised by the process-supervisor example. Binds with SO_REUSEPORT so
+/// multiple processes can share one port and reports its OS pid on every response.
+namespace example.supervisor_server
+
+@derive(Copy)
+priv struct ServerState {
+    pid: u64,
+}
+
+priv fn home(mut c: dracula.Ctx<ServerState>) {
+    let pid: u64 = std.sync.Shared.with_mutex(c.state, { mut s => s.pid })
+    c.text(200u16, "pid $pid\n")
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        let port: u16 = if args.len() >= 1u64 {
+            match dracula.parse_u64_opt(args[0]) {
+                .Some(v) => if v <= 65_535u64 { v.to_u16() } else { 8080u16 },
+                .None => 8080u16,
+            }
+        } else {
+            8080u16
+        }
+        let pid: u64 = std.sys.Process.pid().to_u64()
+        let app = dracula.App.new(ServerState { pid })
+        app.get("/", home)
+        dracula.serve_with(app, dracula.Config {
+            port,
+            reuseport: true,
+            drain_ms: 1_000u64,
+        })?
+    }
+}
