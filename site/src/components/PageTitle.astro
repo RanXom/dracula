@@ -1,0 +1,83 @@
+---
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+
+const route = Astro.locals.starlightRoute;
+const slug = route.id === 'index' ? '' : route.id;
+const rawHref = slug ? `/raw/${slug}.md` : undefined;
+---
+
+<div class="page-title-row">
+	<Default />
+	{rawHref && (
+		<div class="page-tools" data-page-tools>
+			<button
+				class="page-tool page-tool-copy"
+				type="button"
+				data-md-url={rawHref}
+				aria-label="Copy this page as Markdown"
+			>
+				<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+					<rect x="9" y="9" width="11" height="11" rx="2"></rect>
+					<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+				</svg>
+				<span data-copy-label>Copy Markdown</span>
+			</button>
+			<a
+				class="page-tool page-tool-raw"
+				href={rawHref}
+				aria-label="Open raw Markdown"
+				title="Open raw Markdown"
+			>
+				<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+					<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+					<path d="M14 2v6h6"></path>
+					<path d="M8 13h8M8 17h6"></path>
+				</svg>
+			</a>
+		</div>
+	)}
+</div>
+
+<script>
+	function wireCopyButtons() {
+		document.querySelectorAll<HTMLButtonElement>('[data-md-url]').forEach((button) => {
+			if (button.dataset.bound === 'true') return;
+			button.dataset.bound = 'true';
+			const label = button.querySelector<HTMLElement>('[data-copy-label]');
+			const original = label?.textContent ?? 'Copy Markdown';
+			let resetTimer: number | undefined;
+
+			button.addEventListener('click', async () => {
+				const url = button.dataset.mdUrl;
+				if (!url) return;
+				try {
+					const response = await fetch(url, { headers: { Accept: 'text/markdown' } });
+					if (!response.ok) throw new Error(`HTTP ${response.status}`);
+					const markdown = await response.text();
+					if (navigator.clipboard?.writeText) {
+						await navigator.clipboard.writeText(markdown);
+					} else {
+						const area = document.createElement('textarea');
+						area.value = markdown;
+						area.setAttribute('readonly', '');
+						area.style.position = 'fixed';
+						area.style.opacity = '0';
+						document.body.appendChild(area);
+						area.select();
+						document.execCommand('copy');
+						area.remove();
+					}
+					if (label) label.textContent = 'Copied';
+				} catch {
+					if (label) label.textContent = 'Copy failed';
+				}
+				window.clearTimeout(resetTimer);
+				resetTimer = window.setTimeout(() => {
+					if (label) label.textContent = original;
+				}, 1800);
+			});
+		});
+	}
+	wireCopyButtons();
+	document.addEventListener('astro:page-load', wireCopyButtons);
+</script>

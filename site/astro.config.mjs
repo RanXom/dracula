@@ -13,8 +13,16 @@ export default defineConfig({
 			description:
 				'A small, fast Express/Hono-style web framework for Blood, built on pkg/http.',
 			logo: { src: './src/assets/logo.svg', replacesTitle: false },
-			favicon: '/favicon.svg',
+			favicon: '/favicon.svg?v=2',
+			head: [
+				{ tag: 'link', attrs: { rel: 'icon', href: '/favicon.svg?v=2', type: 'image/svg+xml' } },
+				{ tag: 'link', attrs: { rel: 'alternate icon', href: '/favicon.ico?v=2', type: 'image/x-icon' } },
+				{ tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png?v=2' } },
+			],
 			customCss: ['./src/styles/custom.css'],
+			components: {
+				PageTitle: './src/components/PageTitle.astro',
+			},
 			social: [
 				{
 					icon: 'github',
