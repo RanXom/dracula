@@ -103,6 +103,13 @@ def expect(cond, message):
         raise AssertionError(message)
 
 
+def metric_value(text, prefix):
+    for line in text.splitlines():
+        if line.startswith(prefix + " "):
+            return int(line.split()[-1])
+    raise AssertionError(f"metric {prefix!r} missing in {text[:400]!r}")
+
+
 def raw_exchange(payload, timeout=3.0):
     with socket.create_connection(("127.0.0.1", PORT), timeout=timeout) as sock:
         sock.sendall(payload)
@@ -634,10 +641,19 @@ def scenario_workers(binary):
         expect(status == 200 and body == b"inline\n", f"inline route during worker block {status} {body!r}")
         expect(inline_ms < 250.0, f"inline route stalled behind worker: {inline_ms:.1f} ms")
 
+        status, _, metrics = request("GET", "/api/metrics")
+        expect(status == 200 and b"# TYPE dracula_requests_total counter" in metrics, f"worker metrics missing {status} {metrics[:120]!r}")
+        expect(metric_value(metrics.decode(), "dracula_worker_queue_depth") == 1, f"worker queue depth while blocked {metrics[:400]!r}")
+
         status, headers, body = request("POST", "/api/work", body="beta")
         expect(status == 503, f"queue-full worker status {status} {body!r}")
         expect(headers.get("Retry-After") == "3", f"queue-full Retry-After {headers}")
         expect(body == b"Service Unavailable", f"queue-full body {body!r}")
+        status, _, metrics = request("GET", "/api/metrics")
+        expect(status == 200, f"worker metrics after overload status {status}")
+        mtext = metrics.decode()
+        expect(metric_value(mtext, "dracula_worker_overload_drops_total") == 1, f"worker overload drop metric {mtext[:600]!r}")
+        expect(metric_value(mtext, "dracula_responses_total{class=\"5xx\"}") >= 1, f"worker 5xx metric {mtext[:600]!r}")
 
         thread.join(timeout=3.0)
         expect(not thread.is_alive(), "blocking worker request did not finish")
@@ -646,6 +662,15 @@ def scenario_workers(binary):
 
         status, _, body = request("GET", "/api/stats")
         expect(status == 200 and body == b"started=1 completed=1\n", f"worker stats after one {body!r}")
+        deadline = time.time() + 1.0
+        depth = 1
+        while time.time() < deadline:
+            _, _, metrics = request("GET", "/api/metrics")
+            depth = metric_value(metrics.decode(), "dracula_worker_queue_depth")
+            if depth == 0:
+                break
+            time.sleep(0.02)
+        expect(depth == 0, f"worker queue depth did not return to zero: {depth}")
 
         status, _, body = request("POST", "/api/work", body="gamma")
         expect(status == 200 and body == b"worked gamma 2\n", f"second worker request {status} {body!r}")
@@ -689,6 +714,229 @@ def scenario_workers(binary):
             f"in-flight drain result {drain_result}",
         )
         print(f"system: workers ok, inline={inline_ms:.1f}ms")
+
+
+def scenario_ops(binary):
+    ops_conf = BUILD_DIR / "ops.conf"
+    ready = BUILD_DIR / "ready.flag"
+    ops_conf.write_text("access_log=true\nrequest_id=true\nmetrics=true\ntrusted_forwarded_hops=0\n")
+    ready.write_text("")
+
+    with Server(binary) as srv:
+        status, _, body = request("GET", "/healthz")
+        expect(status == 200 and body == b"ok\n", f"initial health {status} {body!r}")
+        status, _, body = request("GET", "/readyz")
+        expect(status == 200 and body == b"ok\n", f"initial ready {status} {body!r}")
+
+        status, headers, body = request(
+            "GET",
+            "/whoami",
+            {
+                "X-Request-Id": "abc",
+                "X-Forwarded-For": "203.0.113.9",
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "app.test",
+            },
+        )
+        expect(status == 200 and headers.get("X-Request-Id") == "abc", f"request-id echo {status} {headers}")
+        expect(body == b"rid=abc ip=none proto=none host=none\n", f"untrusted forwarded view {body!r}")
+
+        status, headers, body = request("GET", "/", {"X-Request-Id": "bad id"})
+        expect(status == 200 and body == b"ops 1\n", f"invalid inbound id response {status} {body!r}")
+        generated = headers.get("X-Request-Id", "")
+        expect(generated.startswith("rq-") and " " not in generated, f"invalid request id not replaced: {generated!r}")
+
+        status, _, body = request("POST", "/echo?token=SECRETQUERY", {"Authorization": "Bearer SECRETTOKEN"}, b"SECRETBODY")
+        expect(status == 200 and body == b"echo 10\n", f"echo route {status} {body!r}")
+        status, _, _ = request("GET", "/missing")
+        expect(status == 404, f"missing route status {status}")
+        status, _, body = request("GET", "/slow_timeout", timeout=3.0)
+        expect(status == 504 and body == b"Gateway Timeout\n", f"route timeout {status} {body!r}")
+
+        _, _, metrics_raw = request("GET", "/metrics")
+        metrics = metrics_raw.decode()
+        expect(metric_value(metrics, "dracula_requests_total") == 5, f"initial request count {metrics[:600]!r}")
+        expect(metric_value(metrics, "dracula_responses_total{class=\"2xx\"}") == 3, f"initial 2xx {metrics[:600]!r}")
+        expect(metric_value(metrics, "dracula_responses_total{class=\"4xx\"}") == 1, f"initial 4xx {metrics[:600]!r}")
+        expect(metric_value(metrics, "dracula_responses_total{class=\"5xx\"}") == 1, f"initial 5xx {metrics[:600]!r}")
+        expect(metric_value(metrics, "dracula_request_duration_ms_bucket{le=\"+Inf\"}") == 5, f"initial histogram {metrics[:600]!r}")
+        expect(metric_value(metrics, "dracula_requests_in_flight") == 0, f"in-flight gauge {metrics[:400]!r}")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            statuses = list(pool.map(lambda _i: request("GET", "/")[0], range(24)))
+        expect(all(st == 200 for st in statuses), f"ops concurrent load statuses {statuses}")
+        _, _, metrics_raw = request("GET", "/metrics")
+        metrics = metrics_raw.decode()
+        expect(metric_value(metrics, "dracula_requests_total") == 29, f"request count under load {metrics[:600]!r}")
+        expect(metric_value(metrics, "dracula_responses_total{class=\"2xx\"}") == 27, f"2xx under load {metrics[:600]!r}")
+        expect(metric_value(metrics, "dracula_request_duration_ms_bucket{le=\"+Inf\"}") == 29, f"histogram under load {metrics[:600]!r}")
+        status, _, body = request("GET", "/")
+        expect(body == b"ops 26\n", f"state after load {body!r}")
+
+        # Readiness follows a backing-service file check while liveness stays green.
+        ready.unlink()
+        deadline = time.time() + 2.0
+        ready_status = 200
+        while time.time() < deadline:
+            ready_status, _, ready_body = request("GET", "/readyz")
+            if ready_status == 503:
+                break
+            time.sleep(0.03)
+        expect(ready_status == 503 and ready_body == b"not ready\n", f"not-ready probe {ready_status} {ready_body!r}")
+        status, _, body = request("GET", "/healthz")
+        expect(status == 200 and body == b"ok\n", f"liveness during failed check {status} {body!r}")
+        ready.write_text("")
+        deadline = time.time() + 2.0
+        ready_status = 503
+        while time.time() < deadline:
+            ready_status, _, ready_body = request("GET", "/readyz")
+            if ready_status == 200:
+                break
+            time.sleep(0.03)
+        expect(ready_status == 200 and ready_body == b"ok\n", f"recovered ready probe {ready_status} {ready_body!r}")
+
+        # Reload settings while a slow request is in flight on a keep-alive connection.
+        ops_conf.write_text("access_log=true\nrequest_id=false\nmetrics=true\ntrusted_forwarded_hops=1\n")
+        conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=4.0)
+        slow = {}
+
+        def slow_call():
+            try:
+                conn.request("GET", "/slow")
+                resp = conn.getresponse()
+                slow["status"] = resp.status
+                slow["body"] = resp.read()
+            except Exception as exc:  # noqa: BLE001
+                slow["error"] = repr(exc)
+
+        thread = threading.Thread(target=slow_call)
+        thread.start()
+        time.sleep(0.03)
+        os.kill(srv.proc.pid, signal.SIGHUP)
+        thread.join(timeout=4.0)
+        expect(not thread.is_alive(), "slow reload request did not finish")
+        expect(slow.get("status") == 200 and slow.get("body") == b"slow\n", f"in-flight reload request {slow}")
+        conn.request(
+            "GET",
+            "/whoami",
+            headers={
+                "X-Request-Id": "should-drop",
+                "X-Forwarded-For": "198.51.100.1, 203.0.113.9",
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "edge.test",
+            },
+        )
+        resp = conn.getresponse()
+        body = resp.read()
+        headers = dict(resp.getheaders())
+        expect(resp.status == 200 and "X-Request-Id" not in headers, f"reloaded request id state {resp.status} {headers}")
+        expect(
+            body == b"rid= ip=203.0.113.9 proto=https host=edge.test\n",
+            f"reloaded forwarded trust {body!r}",
+        )
+        conn.close()
+
+        # An invalid reload is rejected and leaves the previous runtime policy active.
+        ops_conf.write_text("unknown_key=true\n")
+        os.kill(srv.proc.pid, signal.SIGHUP)
+        time.sleep(0.15)
+        status, headers, body = request(
+            "GET", "/whoami", {"X-Forwarded-For": "198.51.100.1, 203.0.113.9"}
+        )
+        expect(status == 200 and "X-Request-Id" not in headers, f"rejected reload changed policy {status} {headers}")
+        expect(b"ip=203.0.113.9" in body, f"rejected reload lost old policy {body!r}")
+        _, _, metrics_raw = request("GET", "/metrics")
+        metrics = metrics_raw.decode()
+        expect(metric_value(metrics, "dracula_config_reloads_total") >= 1, f"reload success metric {metrics[:600]!r}")
+        expect(metric_value(metrics, "dracula_config_reload_failures_total") >= 1, f"reload failure metric {metrics[:600]!r}")
+
+        ops_conf.write_text("access_log=true\nrequest_id=true\nmetrics=true\ntrusted_forwarded_hops=1\n")
+        os.kill(srv.proc.pid, signal.SIGHUP)
+        time.sleep(0.15)
+        status, headers, body = request("GET", "/whoami", {"X-Request-Id": "echo-me"})
+        expect(status == 200 and headers.get("X-Request-Id") == "echo-me", f"restored reload {status} {headers}")
+        expect(body.startswith(b"rid=echo-me "), f"restored request id {body!r}")
+
+        # Drain with an in-flight slow request: existing partial connections observe health.
+        b_ready = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+        c_health = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+        b_ready.sendall(b"GET /re")
+        c_health.sendall(b"GET /he")
+        time.sleep(0.08)
+        drain_slow = {}
+
+        def drain_slow_call():
+            s = None
+            try:
+                s = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+                s.settimeout(4.0)
+                s.sendall(b"GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                data = b""
+                while True:
+                    chunk = s.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                drain_slow["data"] = data
+            except Exception as exc:  # noqa: BLE001
+                drain_slow["error"] = repr(exc)
+            finally:
+                if s is not None:
+                    s.close()
+
+        thread = threading.Thread(target=drain_slow_call)
+        thread.start()
+        time.sleep(0.03)
+        os.kill(srv.proc.pid, signal.SIGTERM)
+        time.sleep(0.02)
+        b_ready.sendall(b"adyz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        c_health.sendall(b"althz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+
+        def read_all(sock):
+            sock.settimeout(4.0)
+            data = b""
+            try:
+                while True:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+            except (ConnectionResetError, socket.timeout):
+                pass
+            return data
+
+        rb = read_all(b_ready)
+        rh = read_all(c_health)
+        b_ready.close()
+        c_health.close()
+        thread.join(timeout=4.0)
+        expect(b"503 Service Unavailable" in rb and b"not ready (draining)" in rb, f"ready during drain {rb[:250]!r}")
+        expect(b"200 OK" in rh and rh.endswith(b"ok\n"), f"health during drain {rh[:250]!r}")
+        expect(not thread.is_alive(), "drain slow request did not finish")
+        expect(b"200 OK" in drain_slow.get("data", b"") and drain_slow.get("data", b"").endswith(b"slow\n"), f"drain slow {drain_slow}")
+        out, err = srv.proc.communicate(timeout=8.0)
+        rc = srv.proc.returncode
+        expect(rc == 0, f"ops SIGTERM rc {rc} {err!r}")
+        expect("SECRETBODY" not in out and "SECRETQUERY" not in out and "SECRETTOKEN" not in out, "access log leaked request secrets")
+        access_lines = [line for line in out.splitlines() if "target=dracula.access" in line]
+        expect(any("path=/echo" in line and "method=POST" in line and "status=200" in line for line in access_lines), "access log missing echo")
+        expect(any("status=504" in line for line in access_lines), "access log missing timeout status")
+        expect(all(len(line) <= 512 for line in out.splitlines()), "access log line exceeded bound")
+        expect("target=dracula.config" in out, "config reload log missing")
+
+    with Server(binary) as srv2:
+        status, _, body = request("GET", "/readyz")
+        expect(status == 200 and body == b"ok\n", f"restarted readiness {status} {body!r}")
+        status, _, body = request("GET", "/healthz")
+        expect(status == 200 and body == b"ok\n", f"restarted liveness {status} {body!r}")
+        rc, _, err = srv2.stop(signal.SIGTERM)
+        expect(rc == 0, f"ops restart SIGTERM rc {rc} {err!r}")
+
+    ops_conf.write_text("unknown_key=true\n")
+    proc = subprocess.Popen([str(binary)], cwd=BUILD_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    out, err = proc.communicate(timeout=5.0)
+    expect(proc.returncode != 0, f"bad ops config was accepted: {out} {err}")
+    print("system: ops ok, health=2xx/5xx, metrics=29, logs bounded")
 
 
 def scenario_shards(binary):
@@ -888,6 +1136,8 @@ def main():
     scenario_workers(workers)
     shards = build("example.shards.main", "shards")
     scenario_shards(shards)
+    ops = build("example.ops.main", "ops")
+    scenario_ops(ops)
     sup_worker = build("example.supervisor_server.main", "supervisor_server")
     sup = build("example.supervisor.main", "supervisor")
     scenario_supervisor(sup, sup_worker)
