@@ -1,5 +1,40 @@
 # Dracula release notes
 
+## v0.6.0 - 2027-01-05
+
+### What changed
+
+- Added `src/ops/config.blood`: `OpsConfig` startup settings (`health_interval_ms` 10..60000 default 250, optional `settings_path`), reloadable `OpsRuntime` policy (`access_log`, `request_id`, `metrics`, `trusted_forwarded_hops` 0..8), strict validation (`BuildError.InvalidConfig` before binding), bounded `key=value` settings parser/loader (4 KiB, 32 lines, known keys only, duplicate/malformed values rejected).
+- Added `src/ops/health.blood`: `HealthKind`/`HealthStatus` and pluggable `HealthCheck` service with `HealthCheck.Default`; checks run at startup and on `health_interval_ms`, caching generic `/healthz` and `/readyz` responses outside handler dispatch.
+- Added `src/ops/metrics.blood`: bounded `MetricsState`/`MetricsSnapshot` (request total, status classes `1xx..5xx`, fixed 13-bucket cumulative latency histogram, in-flight, worker queue depth/overload drops, optional connections, log drops, reload success/failures), text exposition, and shareable `Metrics` service with `Metrics.Memory`/`Metrics.Null` layers.
+- Added `src/ops/forwarded.blood`: explicit trusted-hop parsing for `Forwarded` and `X-Forwarded-For/Proto/Host` (combined duplicate headers, hop selection from the right, 2048-byte/16-element caps, strict token/IP/port/proto/host validation, malformed Forwarded values do not fall back). `0` hops ignores all forwarded headers; `pkg/http` exposes no peer address, so trust is static deployment configuration.
+- Added `src/ops/serve.blood`: `serve_ops`/`serve_ops_on` over a `pkg/http` public `Reactor` for pure `App<S>`. Reserves `/healthz`, `/readyz` and `/metrics` (GET/HEAD only, `405` + `Allow`, `Cache-Control: no-store`, excluded from metrics/logs); draining flips `/readyz` to `503 not ready (draining)` while `/healthz` stays live; SIGHUP re-reads the settings file without replacing the listener or interrupting in-flight requests; invalid reload keeps the previous runtime, logs a warning and increments `dracula_config_reload_failures_total`; bounded 64-event access-log queue flushed each turn with drop counting; request IDs echo valid `X-Request-Id` or generate `rq-N`; forwarded metadata populated on `Ctx`.
+- Added cooperative per-route timeouts: `Route.timeout_ms`, `App.route_timeout(method, pattern, ms) -> bool`, `Ctx.timeout_ms()`/`deadline_ms()`/`timed_out()`; dispatch returns `504 Gateway Timeout` after an overrun when the handler/chain returns. Timing uses one clock read per dispatch and saturating math. Not preemptive.
+- Added `src/request/ctx.blood` request metadata readers (`request_id`, `client_ip`, `forwarded_proto`, `forwarded_host`) and timeout readers, populated by `serve_ops`; zero overhead values elsewhere.
+- Tightened `Config.validate`: `shards` must be `1..MAX_SHARDS` (`64`) and `max_conns` at least 1.
+- Added `src/ops/observed.blood`: `ObservedExchange` (response metrics + reduced access events on `on_send`), `MeteredWorkerLane` (worker queue depth and overload drop counts), and `serve_workers_observed`; `examples/workers` now uses it and exposes `/api/metrics`.
+- Added `examples/ops` (file-backed readiness, structured console logs, request IDs, forwarded trust reload, `/metrics`, cooperative timeout) plus example and system coverage; extended workers system scenario with queue depth/drop/status metrics and added `scenario_ops` (startup bad-config rejection, invalid reload ignored, valid reload keeps keep-alive connection, health/readiness transitions, load counters, drain 503/200, restart, access-log redaction/bounds, timeout 504).
+- Removed the `silent_catch` lint allowance and replaced all 79 catch-all arms (3 production arms in `src/streaming/websocket.blood` and test arms) with named failure types; `unwired_export` remains the only allowance (public API surface, documented in `AGENTS.md`).
+- Bumped package version to `0.6.0`; updated `README.md`, `docs/public-api.md`, `AGENTS.md` and added 25 tests (283 total).
+
+### Verification
+
+- `blood check .`, `blood test .` (**283 tests**: 4 metrics, 5 ops config, 8 forwarded, 3 timeout/cooperative, 2 `serve_ops_on`, 2 ops example, 1 config bounds), `blood lint .` 0 findings, `scripts/audit.sh` clean.
+- `scripts/release_check.sh` green: 32-seed hardening, tape fuzz targets (15,201 and 33,590 cases), Go loadgen tests, Python tooling tests, full real-binary system suite (including ops scenarios), 15 microbenchmarks, smoke 69,718 requests/1 s with zero errors.
+- Shared-host c=16 comparison: Dracula `90,068` goodput/s vs raw Handler `107,542` (83.8%) and pkg/http App `105,731`; p50 `0.144` ms vs raw `0.115` ms; p99 `0.339` vs `0.270` ms. Suite run: plain-c16 `91,702` req/s (85.2% of raw `107,651`); open-loop 20k/40k/60k/75k all zero errors/overload drops.
+- Microbenchmarks (release, 5 samples): plain dispatch `1,487` ns, JSON `1,500` ns, 404 `1,412` ns; router static `6.18` ns, param `24.38` ns, wildcard `63.12` ns, miss `13.15` ns. Release-gate microbench plain `1,470` ns within noise of v0.5 `1,434-1,453` ns.
+- System ops evidence: initial health/ready 200, untrusted forwarded headers ignored, trusted hop selects `203.0.113.9`, request IDs echoed/generated, 24-request load counters exact (29 total / 27 2xx / 1 4xx / 1 5xx / histogram 29), readiness follows backing file while liveness stays 200, SIGHUP reload keeps slow in-flight request and keep-alive connection, invalid reload keeps previous policy and increments failure counter, drain serves `/readyz` 503 and `/healthz` 200 while slow request completes, restart healthy, bad startup config exits non-zero, access logs bounded and free of body/query/token secrets, timeout route 504.
+- Pinned-host long-run numbers from v0.5 were not re-run for v0.6 (dispatch/serve path benchmark unchanged within noise); the 90% raw-goodput, 2 us p50-delta and 30-minute soak targets remain open.
+
+### Known gaps recorded honestly
+
+- Route timeouts are cooperative only: pkg/http has no running-handler cancellation or preemption, so a blocking handler still holds the reactor until it returns; worker response timeout/cancellation remains upstream.
+- Forwarded trust is a configured hop count, not peer-IP verification; pkg/http exposes no peer address, TLS/scheme or public active-connection count, so `MetricsSnapshot.connections` stays unset unless a caller supplies it and forwarded headers from untrusted networks rely on `0` hops or external network restrictions.
+- Parser/body/accept refusals handled before the handler or Exchange hook are invisible to Dracula metrics and access logs; logs/metrics cover dispatched/exchange-produced responses.
+- Pure single-reactor `serve_ops` brackets dispatch with in-flight 1/0, so `/metrics` on the same reactor normally reports 0 in-flight; health checks run synchronously on the reactor turn and must stay bounded.
+- Reload covers only `OpsRuntime` policy; listener, limits, health interval and settings path require restart. `serve_ops` is separate from `serve`/`serve_effectful`/`serve_streaming`, has no multi-process sharded ops mode, and ships text exposition only (no hosted dashboard or OpenTelemetry SDK).
+- Host `ulimit -n` (4096) still blocks 10,000-connection checks; v0.5 pinned soak (`600 s`, RSS 2,472-2,488 KiB, fds 6-70) and 120% overload recovery (101.0% of baseline) remain the long-run reference. The 90% raw-goodput, 2 us p50-delta and 30-minute soak targets remain missed.
+
 ## v0.5.0 - 2027-01-04
 
 ### What changed

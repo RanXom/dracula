@@ -1,0 +1,312 @@
+/// Explicit-trust Forwarded / X-Forwarded-* parsing for operations servers. pkg/http exposes no
+/// peer address, so trust is deployment configuration (trusted hop count); default zero ignores
+/// every forwarded header.
+namespace dracula
+
+priv const MAX_FORWARDED_BYTES: u64 = 2_048u64
+priv const MAX_FORWARDED_ELEMENTS: u64 = 16u64
+
+priv fn collect_header_values(req: http.WireRequest, rx: [u8], name: str) -> Option<str> {
+    let span = req.head.headers
+    let hstart: u64 = span.off.to_u64()
+    let hend: u64 = hstart + span.len.to_u64()
+    if hend > rx.len { return .None }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    let found: bool = false
+    let at: u64 = hstart
+    while at < hend {
+        let line_end: u64 = http.line_end_of(rx, at, hend)
+        if line_end >= hend || line_end + 2u64 > hend { break }
+        let colon: u64 = http.token_end(rx, at, line_end)
+        if colon > at && colon < line_end && rx[colon] == ':' && std.bytes.eq_ignore_ascii_case(rx, at, colon, name) {
+            let vs: u64 = {
+                let i = colon + 1u64
+                while i < line_end && (rx[i] == ' ' || rx[i] == '\t') { i += 1u64 }
+                i
+            }
+            let ve: u64 = {
+                let i = line_end
+                while i > vs && (rx[i - 1u64] == ' ' || rx[i - 1u64] == '\t') { i -= 1u64 }
+                i
+            }
+            if found {
+                if out.len() + 1u64 > MAX_FORWARDED_BYTES { return .None }
+                out.push_byte(',')
+            }
+            if out.len() + (ve - vs) > MAX_FORWARDED_BYTES { return .None }
+            out.push_bytes(rx[vs..ve])
+            found = true
+        }
+        let next: u64 = line_end + 2u64
+        if next <= at { break }
+        at = next
+    }
+    if !found { return .None }
+    let text: str = try {
+        std.bytes.to_str(out.view_of())?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+priv fn split_elements(text: str, quote_aware: bool) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(4u64)
+    let start: u64 = 0u64
+    let quoted: bool = false
+    let escaped: bool = false
+    let i: u64 = 0u64
+    while i < text.len {
+        let b: u8 = text.byte(i)
+        if quote_aware && escaped {
+            escaped = false
+        } else if quote_aware && quoted && b == '\\' {
+            escaped = true
+        } else if quote_aware && b == '"' {
+            quoted = !quoted
+        } else if !quoted && b == ',' {
+            if out.len() + 1u64 > MAX_FORWARDED_ELEMENTS { return [] }
+            let raw: str = std.text.trim(text[start..i])
+            if raw.len == 0u64 { return [] }
+            out.push(raw)
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if quoted || escaped { return [] }
+    let tail: str = std.text.trim(text[start..text.len])
+    if tail.len == 0u64 || out.len() + 1u64 > MAX_FORWARDED_ELEMENTS { return [] }
+    out.push(tail)
+    out
+}
+
+priv fn unquote(value: str) -> Option<str> {
+    if value.len >= 2u64 && value.byte(0u64) == '"' && value.byte(value.len - 1u64) == '"' {
+        let inner: str = value[1u64..value.len - 1u64]
+        if inner.contains("\\") || inner.contains("\"") { return .None }
+        return .Some(inner.clone())
+    }
+    .Some(value.clone())
+}
+
+priv fn valid_host_chars(text: str) -> bool {
+    if text.len == 0u64 || text.len > 128u64 { return false }
+    for i in 0..text.len {
+        let b: u8 = text.byte(i)
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == ':' || b == '[' || b == ']'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn valid_ip_literal(text: str) -> bool {
+    if text.len == 0u64 || text.len > 64u64 { return false }
+    let has_digit: bool = false
+    for i in 0..text.len {
+        let b: u8 = text.byte(i)
+        if b >= '0' && b <= '9' { has_digit = true }
+        let ok: bool = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == '.' || b == ':' || b == '%'
+        if !ok { return false }
+    }
+    has_digit
+}
+
+priv fn parse_forwarded_host(value: str) -> Option<str> {
+    let raw: str = unquote(std.text.trim(value))?
+    if raw.len == 0u64 || raw.len > 128u64 { return .None }
+    if raw.byte(0u64) == '[' {
+        let close_res: Result<u64, std.NotFound> = try raw.find("]")
+        let close: u64 = match close_res {
+            .Ok(v) => v,
+            .Err(_) => return .None,
+        }
+        if close <= 1u64 { return .None }
+        let inner: str = raw[1u64..close].clone()
+        for i in 0..inner.len {
+            let b: u8 = inner.byte(i)
+            let ok: bool = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == ':' || b == '.'
+            if !ok { return .None }
+        }
+        let tail: str = raw[close + 1u64..]
+        if tail.len > 0u64 {
+            if tail.byte(0u64) != ':' || tail.len < 2u64 { return .None }
+            for i in 1u64..tail.len {
+                let b: u8 = tail.byte(i)
+                if b < '0' || b > '9' { return .None }
+            }
+        }
+        return .Some(inner)
+    }
+    let colon_res: Result<u64, std.NotFound> = try raw.rfind(":")
+    let colon: u64 = match colon_res {
+        .Ok(v) => v,
+        .Err(_) => return if valid_ip_literal(raw) { .Some(raw) } else { .None },
+    }
+    let before: str = raw[0..colon]
+    if before.contains(":") { return .Some(raw) }
+    let tail: str = raw[colon + 1u64..]
+    if tail.len == 0u64 { return .None }
+    for i in 0..tail.len {
+        let b: u8 = tail.byte(i)
+        if b < '0' || b > '9' { return .None }
+    }
+    let host: str = raw[0..colon].clone()
+    if host.len == 0u64 { return .None }
+    for i in 0..host.len {
+        let b: u8 = host.byte(i)
+        let ok: bool = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == '.' || b == ':'
+        if !ok { return .None }
+    }
+    .Some(host)
+}
+
+priv fn select_xff(text: str, trusted_hops: u64) -> Option<str> {
+    let parts: Vec<str> = split_elements(text, false)
+    if parts.len() == 0u64 || parts.len() > MAX_FORWARDED_ELEMENTS || parts.len() < trusted_hops { return .None }
+    let idx: u64 = parts.len() - trusted_hops
+    let token: str = parts[idx].clone()
+    if token.starts_with("[") {
+        let close_res: Result<u64, std.NotFound> = try token.find("]")
+        let close: u64 = match close_res {
+            .Ok(v) => v,
+            .Err(_) => return .None,
+        }
+        if close <= 1u64 { return .None }
+        let inner: str = token[1u64..close]
+        if !valid_ip_literal(inner) { return .None }
+        return .Some(inner.clone())
+    }
+    let colon_res: Result<u64, std.NotFound> = try token.rfind(":")
+    let host: str = match colon_res {
+        .Ok(colon) => {
+            let before: str = token[0u64..colon].clone()
+            if colon > 0u64 && !before.contains(":") {
+                let tail: str = token[colon + 1u64..]
+                if tail.len == 0u64 { return .None }
+                for i in 0..tail.len {
+                    let b: u8 = tail.byte(i)
+                    if b < '0' || b > '9' { return .None }
+                }
+                before
+            } else {
+                token
+            }
+        },
+        .Err(_) => token,
+    }
+    if valid_ip_literal(host) { .Some(host.clone()) } else { .None }
+}
+
+priv fn valid_proto(value: str) -> Option<str> {
+    let v: str = std.text.trim(value)
+    if v.eq_ignore_ascii_case("http") { return .Some("http") }
+    if v.eq_ignore_ascii_case("https") { return .Some("https") }
+    .None
+}
+
+priv fn parse_forwarded_params(element: str) -> (Option<str>, Option<str>, Option<str>) {
+    let for_v: Option<str> = .None
+    let proto_v: Option<str> = .None
+    let host_v: Option<str> = .None
+    let start: u64 = 0u64
+    let quoted: bool = false
+    let escaped: bool = false
+    let i: u64 = 0u64
+    let parts: Vec<str> = []
+    while i <= element.len {
+        let at_end: bool = i == element.len
+        let b: u8 = if at_end { 0u8 } else { element.byte(i) }
+        if at_end || (!quoted && b == ';') {
+            if parts.len() >= 16u64 { return (.None, .None, .None) }
+            parts.push(std.text.trim(element[start..i]))
+            start = i + 1u64
+        } else if escaped {
+            escaped = false
+        } else if quoted && b == '\\' {
+            escaped = true
+        } else if b == '"' {
+            quoted = !quoted
+        }
+        if at_end { break }
+        i += 1u64
+    }
+    for part in parts {
+        let p: str = std.text.trim(part)
+        if p.len == 0u64 { continue }
+        let eq_res: Result<u64, std.NotFound> = try p.find("=")
+        let eq: u64 = match eq_res {
+            .Ok(v) => v,
+            .Err(_) => continue,
+        }
+        let key: str = std.text.trim(p[0u64..eq])
+        let val: str = std.text.trim(p[eq + 1u64..])
+        if key.eq_ignore_ascii_case("for") {
+            for_v = parse_forwarded_host(val)
+        } else if key.eq_ignore_ascii_case("proto") {
+            proto_v = valid_proto(val)
+        } else if key.eq_ignore_ascii_case("host") {
+            match unquote(val) {
+                .Some(h) => if valid_host_chars(h) { host_v = .Some(h) },
+                .None => (),
+            }
+        }
+    }
+    (for_v, proto_v, host_v)
+}
+
+/// Resolves validated forwarded fields under an explicit trusted-hop count. `0` ignores every
+/// Forwarded/X-Forwarded header. There is no peer-address verification because pkg/http does not
+/// expose peer addresses; operators must restrict access to the configured proxy chain.
+pub fn resolve_forwarded(req: http.WireRequest, rx: [u8], trusted_hops: u64) -> (Option<str>, Option<str>, Option<str>) {
+    if trusted_hops == 0u64 || trusted_hops > MAX_FORWARDED_HOPS { return (.None, .None, .None) }
+    let std_fwd: Option<str> = collect_header_values(req, rx, "Forwarded")
+    let xff: Option<str> = collect_header_values(req, rx, "X-Forwarded-For")
+    let client_ip: Option<str> = match std_fwd {
+        .Some(raw) => {
+            let elements: Vec<str> = split_elements(raw, true)
+            if elements.len() == 0u64 || elements.len() > MAX_FORWARDED_ELEMENTS || elements.len() < trusted_hops {
+                .None
+            } else {
+                let idx: u64 = elements.len() - trusted_hops
+                let (f, _, _) = parse_forwarded_params(elements[idx])
+                f
+            }
+        },
+        .None => match xff {
+            .Some(raw) => select_xff(raw, trusted_hops),
+            .None => .None,
+        },
+    }
+    let proto_out: Option<str> = .None
+    let host_out: Option<str> = .None
+    match std_fwd {
+        .Some(raw) => {
+            let elements: Vec<str> = split_elements(raw, true)
+            if trusted_hops > 0u64 && elements.len() >= trusted_hops && elements.len() <= MAX_FORWARDED_ELEMENTS {
+                let idx: u64 = elements.len() - trusted_hops
+                let (_, p, h) = parse_forwarded_params(elements[idx])
+                proto_out = p
+                host_out = h
+            }
+        },
+        .None => (),
+    }
+    if proto_out is .None {
+        match collect_header_values(req, rx, "X-Forwarded-Proto") {
+            .Some(raw) => {
+                if !raw.contains(",") { proto_out = valid_proto(raw) }
+            },
+            .None => (),
+        }
+    }
+    if host_out is .None {
+        match collect_header_values(req, rx, "X-Forwarded-Host") {
+            .Some(raw) => {
+                if !raw.contains(",") && valid_host_chars(raw) { host_out = .Some(raw) }
+            },
+            .None => (),
+        }
+    }
+    (client_ip, proto_out, host_out)
+}

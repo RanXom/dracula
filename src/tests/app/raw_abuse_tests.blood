@@ -22,7 +22,7 @@ test "duplicate Content-Length headers are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -53,7 +53,7 @@ test "whitespace before a header colon is refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -84,7 +84,7 @@ test "bare LF line endings are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -115,7 +115,7 @@ test "non-numeric Content-Length is refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -146,7 +146,7 @@ test "unknown methods are refused with 501" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -177,7 +177,7 @@ test "unknown Expect values are refused with 417" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -208,7 +208,7 @@ test "unsupported transfer coding is refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -239,7 +239,7 @@ test "malformed chunk sizes are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -271,7 +271,7 @@ test "chunk extensions decode the chunk body" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -303,7 +303,7 @@ test "HTTP/1.0 requests close after the response" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -334,7 +334,7 @@ test "the HTTP/2 preface is refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -383,7 +383,7 @@ test "header count boundary accepts 32 and refuses 33" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -414,7 +414,7 @@ test "chunked bodies over the body cap are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -449,7 +449,7 @@ test "an aborted partial request leaves the server healthy" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -480,7 +480,7 @@ test "HTTP/2.0 request versions get 505" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -511,7 +511,7 @@ test "signed Content-Length values are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -545,7 +545,7 @@ test "a valid pipelined request followed by a bad one stays ordered" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -576,7 +576,7 @@ test "double spaces in the request line are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -607,7 +607,7 @@ test "relative request targets are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -638,7 +638,7 @@ test "fragments in request targets are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -670,7 +670,7 @@ test "https absolute-form targets route by path" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -702,7 +702,7 @@ test "chunked trailers are consumed without reaching the body" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -734,7 +734,7 @@ test "uppercase hex chunk sizes decode" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -765,7 +765,7 @@ test "folded header continuation lines are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -796,7 +796,7 @@ test "repeated transfer-encoding codings are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -831,7 +831,7 @@ test "control bytes in header values are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -862,7 +862,7 @@ test "empty header names are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -894,7 +894,7 @@ test "identical duplicate content-length headers are accepted once" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -925,7 +925,7 @@ test "repeated host headers are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -956,7 +956,7 @@ test "malformed percent escapes in paths are refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -988,7 +988,7 @@ test "an empty chunked body reaches the handler as empty" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -1020,7 +1020,7 @@ test "zero content-length bodies reach the handler as empty" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -1052,7 +1052,7 @@ test "GET requests with bodies are routed after the body" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -1084,7 +1084,7 @@ test "a body of exactly max_body is accepted" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -1119,7 +1119,7 @@ test "HTTP/1.0 connections honor explicit keep-alive" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -1151,7 +1151,7 @@ test "Expect 100-continue with an oversized declared body gets 413 first" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?

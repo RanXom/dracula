@@ -1,0 +1,132 @@
+/// Operations example: health/readiness probes backed by a file, local metrics exposition,
+/// structured access logs, request IDs, forwarded-header trust reload and a cooperative route
+/// timeout. Requires `ops.conf` in the working directory; readiness follows `ready.flag`.
+namespace example.ops
+
+priv const SETTINGS_PATH: str = "ops.conf"
+priv const READY_MARKER: str = "ready.flag"
+
+@derive(Copy)
+priv struct OpsState {
+    hits: u64,
+}
+
+priv fn root(mut c: dracula.Ctx<OpsState>) {
+    let hits: u64 = std.sync.Shared.with_mutex(c.state, { mut s => {
+        s.hits += 1u64
+        s.hits
+    } })
+    c.text(200u16, "ops $hits\n")
+}
+
+priv fn whoami(mut c: dracula.Ctx<OpsState>) {
+    let rid: str = c.request_id()
+    let ip: str = c.client_ip() ?? "none"
+    let proto: str = c.forwarded_proto() ?? "none"
+    let host: str = c.forwarded_host() ?? "none"
+    c.text(200u16, "rid=$rid ip=$ip proto=$proto host=$host\n")
+}
+
+priv fn echo(mut c: dracula.Ctx<OpsState>) {
+    let n: u64 = c.body_bytes().len
+    c.text(200u16, "echo $n\n")
+}
+
+priv fn slow(mut c: dracula.Ctx<OpsState>) {
+    let start: u64 = std.perf.now_ns()
+    while std.perf.now_ns() - start < 120_000_000u64 {
+        // Busy handler to prove SIGHUP reload waits and keeps the connection alive.
+    }
+    c.text(200u16, "slow\n")
+}
+
+priv fn slow_timeout(mut c: dracula.Ctx<OpsState>) {
+    let start: u64 = std.perf.now_ns()
+    while std.perf.now_ns() - start < 100_000_000u64 {
+        // Overruns the 50 ms cooperative route timeout and is answered 504 after it returns.
+    }
+    c.text(200u16, "late\n")
+}
+
+priv layer FileHealth: dracula.HealthCheck needs { std.sys.Fs } {
+    fn check(kind: dracula.HealthKind) -> dracula.HealthStatus {
+        match kind {
+            .Live => dracula.HealthStatus.Healthy,
+            .Ready => {
+                let exists: bool = try {
+                    std.sys.Fs.exists(READY_MARKER)?
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+                if exists { dracula.HealthStatus.Healthy } else { dracula.HealthStatus.Unhealthy }
+            },
+        }
+    }
+}
+
+priv layer ConsoleLog: std.Log needs { std.sys.Stdio } {
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+
+    fn emit(level: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let line: str = std.text.with_capacity(256u64)
+        line.push("level=")
+        line.push(level.as_str())
+        line.push(" target=")
+        line.push(target)
+        line.push(" msg=")
+        line.push(msg)
+        for f in fields {
+            line.push(" ")
+            line.push(f.key())
+            line.push("=")
+            match f {
+                .Str(_, value) => line.push(value),
+                .Int(_, value) => line.push_i64(value),
+                .Uint(_, value) => line.push_u64(value),
+                .Float(_, value) => std.text.push_f64_shortest(mut line, value),
+                .Bool(_, value) => line.push(if value { "true" } else { "false" }),
+            }
+        }
+        line.push("\n")
+        let _ = try {
+            std.sys.Stdio.write_out(line)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+
+    fn begin_span(
+        _level: std.log.Level,
+        _target: str,
+        _parent: Option<std.log.SpanContext>,
+        _name: str,
+        _fields: [std.log.Field],
+    ) -> Option<std.log.SpanOpen> { .None }
+
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+}
+
+priv fn build_app() -> dracula.App<OpsState> {
+    let app = dracula.App.new(OpsState { hits: 0 })
+    app.get("/", root)
+    app.get("/whoami", whoami)
+    app.post("/echo", echo)
+    app.get("/slow", slow)
+    app.get("/slow_timeout", slow_timeout)
+    let _ = app.route_timeout(dracula.Method.Get, "/slow_timeout", 50u64)
+    app
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide {
+        std.sys.Host,
+        FileHealth,
+        ConsoleLog,
+    } {
+        let app = build_app()
+        dracula.serve_ops(app, dracula.Config {}, dracula.OpsConfig { settings_path: Option.Some(SETTINGS_PATH) })?
+    }
+}

@@ -28,17 +28,17 @@ pub fn websocket_accept(req: http.Request) -> Option<http.ResponseHead> {
     let h1: http.ResponseHead = try {
         h0.with_header("Connection", "Upgrade")?
     } catch {
-        _ => return .None,
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return .None,
     }
     let h2: http.ResponseHead = try {
         h1.with_header("Upgrade", "websocket")?
     } catch {
-        _ => return .None,
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return .None,
     }
     let h3: http.ResponseHead = try {
         h2.with_header("Sec-WebSocket-Accept", accept)?
     } catch {
-        _ => return .None,
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return .None,
     }
     .Some(h3)
 }

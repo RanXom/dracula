@@ -7,6 +7,7 @@ test "worker example routes validate and compile" {
         http.Ticker.None,
         http.SseHub.None,
         http.PipeLane.None,
+        dracula.Metrics.Memory,
         WorkStatsMem,
         WorkHandler,
         WorkExchange,
@@ -16,7 +17,9 @@ test "worker example routes validate and compile" {
         let ok: bool = try {
             let _ = http.compile_exchange()?
             true
-        } catch { _ => false }
+        } catch {
+            http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+        }
         assert ok
     }
 }

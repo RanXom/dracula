@@ -31,7 +31,7 @@ test "open_worker_pool rejects a count above the task pool limit" {
                 assert limit >= 1u64
                 true
             },
-            _ => false,
+            BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.InvalidConfig { .. } => false,
         }
         assert rejected
     }
