@@ -30,7 +30,7 @@ test "Connection: close is honored and ambiguous framing is refused" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -91,7 +91,7 @@ test "invalid UTF-8 bodies and headers stay bounded and binary responses stay ex
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -131,7 +131,7 @@ test "invalid handler status and headers are sanitized on the wire" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -171,7 +171,7 @@ test "HEAD errors keep status and headers without bodies" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?

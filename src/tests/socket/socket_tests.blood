@@ -38,7 +38,7 @@ test "serve_on answers a real socket request and cancels cleanly" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -87,7 +87,7 @@ test "keep-alive reuses one connection for two requests" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?
@@ -125,7 +125,7 @@ test "pipelined requests are answered in order" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?

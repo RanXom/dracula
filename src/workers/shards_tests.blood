@@ -61,7 +61,8 @@ test "shards reject zero shards before binding" {
             ""
         } catch {
             BuildError.InvalidConfig { message } => message,
-            _ => "other error",
+            std.sys.IoError { .. } => "io error",
+            BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } => "other error",
         }
         assert message.contains("shards")
     }
@@ -84,7 +85,7 @@ test "shards report route conflicts before binding" {
         } catch {
             BuildError.RouteConflict { message } => message,
             std.sys.IoError { .. } => "io error",
-            _ => "other error",
+            BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "other error",
         }
         assert message.contains("duplicate route GET /same")
     }
@@ -128,7 +129,7 @@ test "serve_shards_on answers across per-shard apps and stops on its flag" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join<(), std.sys.IoError>(move worker)
             joined?
