@@ -8,6 +8,7 @@ import http.client
 import json
 import concurrent.futures
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -716,6 +717,103 @@ def scenario_workers(binary):
         print(f"system: workers ok, inline={inline_ms:.1f}ms")
 
 
+def scenario_static(binary):
+    public = BUILD_DIR / "public"
+    if public.exists():
+        shutil.rmtree(public)
+    public.mkdir(parents=True)
+    (public / "index.html").write_text("root index\n")
+    (public / "hello.txt").write_text("hello static\n")
+    (public / "sub").mkdir()
+    (public / "sub" / "index.html").write_text("sub index\n")
+    secret = BUILD_DIR / "secret.txt"
+    secret.write_text("TOP-SECRET\n")
+    escape = public / "escape.txt"
+    if escape.exists() or escape.is_symlink():
+        escape.unlink()
+    os.symlink("../secret.txt", escape)
+    with Server(binary) as srv:
+        status, headers, body = request("GET", "/")
+        expect(status == 200 and body == b"root index\n", f"static root index {status} {body!r}")
+        expect(headers.get("Content-Type") == "text/html; charset=utf-8", f"static index type {headers}")
+        expect(headers.get("Cache-Control") == "public, max-age=60", f"static cache header {headers}")
+        expect(headers.get("ETag", "").startswith('W/"'), f"static etag {headers}")
+        modified = headers.get("Last-Modified", "")
+        expect(modified.endswith("GMT"), f"static last-modified {headers}")
+        status, _, body = request("GET", "/sub/")
+        expect(status == 200 and body == b"sub index\n", f"static sub index {status} {body!r}")
+        status, headers, body = request("GET", "/sub")
+        expect(status == 308 and headers.get("Location") == "/sub/", f"static redirect {status} {headers}")
+
+        status, headers, body = request("GET", "/hello.txt")
+        expect(status == 200 and body == b"hello static\n", f"static hello {status} {body!r}")
+        expect(headers.get("Content-Type") == "text/plain; charset=utf-8", f"static hello type {headers}")
+        expect(headers.get("Accept-Ranges") == "bytes", f"static accept-ranges {headers}")
+        etag = headers.get("ETag", "")
+        modified = headers.get("Last-Modified", "")
+
+        status, headers, body = request("HEAD", "/hello.txt")
+        expect(status == 200 and body == b"", f"static head {status} {body!r}")
+        expect(headers.get("Content-Length") == "13", f"static head length {headers}")
+
+        status, headers, body = request("GET", "/hello.txt", {"Range": "bytes=0-4"})
+        expect(status == 206 and body == b"hello", f"static range {status} {body!r}")
+        expect(headers.get("Content-Range") == "bytes 0-4/13", f"static content-range {headers}")
+        status, headers, _ = request("GET", "/hello.txt", {"Range": "bytes=50-60"})
+        expect(status == 416 and headers.get("Content-Range") == "bytes */13", f"static bad range {status} {headers}")
+
+        status, headers, body = request("GET", "/hello.txt", {"If-None-Match": etag})
+        expect(status == 304 and body == b"" and headers.get("ETag") == etag, f"static etag 304 {status} {headers} {body!r}")
+        status, headers, body = request("GET", "/hello.txt", {"If-Modified-Since": modified})
+        expect(status == 304 and body == b"", f"static ims 304 {status} {headers} {body!r}")
+        status, headers, body = request("GET", "/hello.txt", {"If-Match": '"other"'})
+        expect(status == 412 and b"Precondition Failed" in body, f"static if-match 412 {status} {body!r}")
+
+        status, headers, body = request("POST", "/hello.txt")
+        expect(status == 405 and headers.get("Allow") == "GET, HEAD", f"static post 405 {status} {headers}")
+
+        for path in ("/../secret.txt", "/%2e%2e/secret.txt", "/sub/../../secret.txt"):
+            raw = raw_exchange(
+                f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode()
+            )
+            expect(b"TOP-SECRET" not in raw and b"200 OK" not in raw, f"static traversal leaked {path}: {raw[:200]!r}")
+            expect(b" 404 " in raw or b" 400 " in raw, f"static traversal status {path}: {raw[:120]!r}")
+
+        status, _, body = request("GET", "/escape.txt")
+        expect(status == 404 and b"TOP-SECRET" not in body, f"static symlink escape {status} {body!r}")
+        status, _, _ = request("GET", "/missing.txt")
+        expect(status == 404, f"static missing {status}")
+        rc, _, err = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"static SIGTERM rc {rc} {err!r}")
+        print("system: static ok")
+
+
+def scenario_uploads(binary):
+    body = (
+        b"--abc\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n"
+        b"--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n"
+        b"Content-Type: text/plain\r\n\r\nhello\r\n--abc--\r\n"
+    )
+    with Server(binary) as srv:
+        status, _, resp = request("POST", "/upload", {"Content-Type": "multipart/form-data; boundary=abc"}, body)
+        expect(status == 200 and resp == b"fields=1 files=1 bytes=5 title=Hi\n", f"upload response {status} {resp!r}")
+        leftovers = list((BUILD_DIR / "uploads.tmp").iterdir())
+        expect(not leftovers, f"upload temp files leaked: {leftovers}")
+        status, _, _ = request("POST", "/upload", {"Content-Type": "multipart/form-data; boundary=abc"}, b"--abc\r\nBad\r\n")
+        expect(status == 400, f"malformed multipart status {status}")
+        big = (
+            b"--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.bin\"\r\n"
+            b"Content-Type: application/octet-stream\r\n\r\n" + b"x" * 1025 + b"\r\n--abc--\r\n"
+        )
+        status, _, _ = request("POST", "/upload", {"Content-Type": "multipart/form-data; boundary=abc"}, big)
+        expect(status == 413, f"oversized upload status {status}")
+        leftovers = list((BUILD_DIR / "uploads.tmp").iterdir())
+        expect(not leftovers, f"upload temp files leaked after errors: {leftovers}")
+        rc, _, err = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"uploads SIGTERM rc {rc} {err!r}")
+        print("system: uploads ok, temp cleanup verified")
+
+
 def scenario_ops(binary):
     ops_conf = BUILD_DIR / "ops.conf"
     ready = BUILD_DIR / "ready.flag"
@@ -1130,6 +1228,10 @@ def main():
     auth = build("example.auth.main", "auth")
     scenario_auth(auth)
     print("system: auth ok")
+    static = build("example.static.main", "static")
+    scenario_static(static)
+    uploads = build("example.uploads.main", "uploads")
+    scenario_uploads(uploads)
     streaming = build("example.streaming.main", "streaming")
     scenario_streaming(streaming)
     workers = build("example.workers.main", "workers")

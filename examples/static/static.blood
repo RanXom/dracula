@@ -1,0 +1,21 @@
+/// Static file example served through `StaticFiles` on the `http.Exchange` bridge. Files live
+/// under `public/` in the working directory; `GET`/`HEAD`, directory indexes, ranges,
+/// conditional requests and traversal/symlink refusal come from `pkg/http`'s static module.
+namespace example.static
+
+priv const PUBLIC_ROOT: str = "public"
+priv const CACHE_CONTROL: str = "public, max-age=60"
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    let root = std.path.OsPath.from_str(PUBLIC_ROOT)
+    provide {
+        std.sys.Host,
+        http.Ticker.None,
+        http.SseHub.None,
+        http.WorkerLane.None,
+        http.PipeLane.None,
+        dracula.StaticFiles(move root, dracula.StaticOptions { cache_control: Option.Some(CACHE_CONTROL) }),
+    } {
+        dracula.serve_streaming(dracula.Config {})?
+    }
+}

@@ -1,0 +1,33 @@
+namespace example.uploads
+
+priv fn multipart_body(title: str, file_name: str, content: str) -> str {
+    "--abc\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n$title\r\n--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$file_name\"\r\nContent-Type: text/plain\r\n\r\n$content\r\n--abc--\r\n"
+}
+
+test "upload example parses multipart, spools to temp and leaves no temp files" {
+    provide { std.sys.MemFs(), UploadApp } {
+        std.sys.Fs.make_dir_all(TEMP_DIR)?
+        let req = http.TestReq.post("/upload")
+            .header("Content-Type", "multipart/form-data; boundary=abc")
+            .body_text(multipart_body("Hi", "a.txt", "5bytes"))
+        let res = dracula.call_streaming(req)?
+        assert res.status == 200u16
+        let text: str = std.text.from_utf8_lossy(res.body.view_of())
+        assert text == "fields=1 files=1 bytes=6 title=Hi\n"
+        let leftover = std.sys.Fs.list(TEMP_DIR)?
+        assert leftover.len() == 0u64
+        let bad = dracula.call_streaming(
+            http.TestReq.post("/upload")
+                .header("Content-Type", "multipart/form-data; boundary=abc")
+                .body_text("--abc\r\nBad\r\n"),
+        )?
+        assert bad.status == 400u16
+        let too_big = dracula.call_streaming(
+            http.TestReq.post("/upload")
+                .header("Content-Type", "multipart/form-data; boundary=abc")
+                .body_text(multipart_body("Hi", "big.bin", std.text.repeat("x", MAX_FILE_BYTES + 1u64))),
+        )?
+        assert too_big.status == 413u16
+        assert std.sys.Fs.list(TEMP_DIR)?.len() == 0u64
+    }
+}
