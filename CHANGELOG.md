@@ -1,5 +1,24 @@
 # Dracula release notes
 
+## v0.8.1 - 2027-01-11
+
+### What changed
+
+- Added the static documentation website in `site/` using Astro 7.3.6 + Starlight 0.43.4, built and installed with Bun 1.5.0 (`site/bun.lock`, no `package-lock.json`). Pages cover Getting started, Routing, Middleware & groups, Requests & responses, Static files/cookies/forms, Streaming, Workers & shards, Operations, Effectful services & contracts, Testing, Migration & escape hatches, Examples, API reference and Limits & compatibility. Includes a custom Blood TextMate grammar for syntax highlighting, crimson light/dark theme, Pagefind search, generated `/llms.txt`, `/llms-full.txt` and raw Markdown pages for agents, and an internal link checker. Bun vs Node measurements for this site: production build ~1.83 s vs ~2.57 s median (~29% faster); warm clean install 0.125 s vs 2.87 s; cold install parity (~40 s both).
+- Added `site/Dockerfile` (multi-stage `oven/bun:1.5.0-slim` build → `nginx:1.27-alpine` static runtime), `site/nginx.conf` (immutable `_astro/` caching, security headers, 404 page), `.dockerignore` and `site/README.md` with Coolify deployment steps (base directory `/site`, port 80, Coolify/Traefik handles TLS, optional `SITE_URL` build variable).
+- Added GitHub Actions workflows pinned to commit SHAs:
+  - `.github/workflows/ci.yml` on every push and PR: Blood `0.0.23` check/test/lint/audit job, real-binary `scripts/system.sh` job, Python tooling tests, Go loadgen tests, docs site Bun build/link check/Docker image build + container smoke test, and a PR summary bot that updates a single sticky comment with per-job results (fork PRs degrade gracefully when their token is read-only).
+  - `.github/workflows/release.yml` on `v*` tags/manual dispatch: docs site build/link check plus full `scripts/release_check.sh`.
+- Updated README and AGENTS for the site, Bun workflow, Docker/Coolify layout and CI; bumped package version to `0.8.1`. No runtime library or public API changes; no new runtime dependencies.
+- 321 Blood tests unchanged; documentation site builds to 16 pages with zero broken internal links.
+
+### Verification
+
+- `blood check .`, `blood test . --timeout 120`, `blood lint .` (0 findings), `scripts/audit.sh` clean.
+- `cd site && bun install --frozen-lockfile && bun run build && bun run check-links` green (16 pages, 15 llms entries).
+- `scripts/release_check.sh` green (see release log); runtime paths unchanged from v0.8.0.
+- Workflows validated with YAML parsing; live GitHub Actions run verification recorded in release notes (`dracula-docs/releases/v0.8.1.md`).
+
 ## v0.8.0 - 2027-01-10
 
 ### What changed

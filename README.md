@@ -1,6 +1,6 @@
 # Dracula
 
-Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.8.0`.
+Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.8.1`.
 
 It gives small services the ergonomics of route tables, handlers, middleware, JSON helpers, shared state and graceful shutdown while keeping the framework surface small and bounded. Parsing, deadlines, body limits, framing and drain stay in `pkg/http`.
 
@@ -255,6 +255,8 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 - `bench/fixtures/` - Blood microbenchmarks and server fixtures; `bench/loadgen/` - Go load generator; `bench/*.py` and `bench/*.sh` - runners and report tools.
 - `scripts/` - check, hardening, system, audit, benchmark and release gates plus optional `scripts/dev.sh` polling loop; `tests/system/run.py` - real-binary system suite; `bench/longrun.py` - pinned-host idle/soak/overload checks.
 - `docs/public-api.md`, `docs/testing.md`, `docs/migration.md`, `docs/examples.md`, `CHANGELOG.md`, `LICENSE` - repository-facing docs.
+- `site/` - static documentation website (Astro + Starlight, built with Bun) with landing page, guides, API reference, Pagefind search, a Blood syntax grammar, generated `/llms.txt`/`/llms-full.txt`/raw Markdown for agents, internal link checker, Dockerfile and Coolify deployment notes.
+- `.github/workflows/` - CI (Blood check/tests/lint/audit, real-binary system suite, Python/Go tests, docs site build/link check/container smoke, PR summary bot) and release gate (`scripts/release_check.sh` on tags/manual dispatch).
 
 ## Verification
 
@@ -272,6 +274,15 @@ blood lint .
 ```
 
 `scripts/release_check.sh` runs the full gate: check, lint, static audit, Blood tests, seeded hardening, fuzz targets, real-binary system scenarios, Go loadgen tests, Python tooling tests, microbenchmarks and a load smoke run.
+
+Docs site checks use Bun 1.5+ (no Node required):
+
+```sh
+cd site
+bun install --frozen-lockfile
+bun run build
+bun run check-links
+```
 
 ## Performance snapshot
 
@@ -305,11 +316,12 @@ The 90% raw-goodput and 2 us p50-delta targets were missed; see the release note
 
 ## Documentation
 
+- Web documentation site: `site/` (Astro + Starlight); local dev with `cd site && bun run dev`. Deploy as a static Docker image on Coolify/aether (see [site/README.md](site/README.md)).
 - [docs/public-api.md](docs/public-api.md) - routes, handlers, middleware, request/response helpers, config, contracts, testing and escape hatches.
 - [docs/testing.md](docs/testing.md) - in-memory requests/sessions, assertions, socket fixtures, service mocks and contract tests.
 - [docs/migration.md](docs/migration.md) - pure to effectful to direct `pkg/http`, Express/Hono mapping and escape-hatch answers.
 - [docs/examples.md](docs/examples.md) - runnable example gallery and system coverage.
-- [CHANGELOG.md](CHANGELOG.md) - `v0.8.0` and earlier release notes, verification and measured results.
+- [CHANGELOG.md](CHANGELOG.md) - `v0.8.1` and earlier release notes, verification and measured results.
 - [AGENTS.md](AGENTS.md) - repository layout, tooling and workflow notes for agents.
 
 ## License
