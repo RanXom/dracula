@@ -1,0 +1,122 @@
+/// Worker-lane configuration and pool lifecycle helpers over pkg/http's bounded worker pool.
+namespace dracula
+
+/// Bounded offload settings for pkg/http's worker lane.
+@derive(Copy, Eq, Show)
+pub struct WorkerConfig {
+    /// Explicit worker tasks; `0` lets pkg/http choose min(max_in_flight, 4, max_workers).
+    pub workers: u64 = 0,
+    /// Maximum admitted, running and undrained worker jobs; `0` fails closed (worker routes 503).
+    pub max_in_flight: u64 = 64,
+    /// `Retry-After` seconds on overload 503 responses; `.None` omits the header.
+    pub retry_after_secs: Option<u64> = Option.Some(1u64),
+    /// Maximum response bytes from a worker; `0` uses pkg/http's 16 MiB default.
+    pub max_response_bytes: u64 = 0,
+}
+
+/// Documented worker defaults: automatic worker count, 64 in-flight cap, 1 s Retry-After,
+/// and pkg/http's 16 MiB response cap.
+pub fn WorkerConfig.default() -> WorkerConfig {
+    WorkerConfig {}
+}
+
+/// Maps Dracula worker settings to `http.WorkerConfig`.
+pub fn WorkerConfig.to_http(w: WorkerConfig) -> http.WorkerConfig {
+    http.WorkerConfig {
+        offload: http.OffloadOptions {
+            max_in_flight: w.max_in_flight,
+            retry_after_secs: w.retry_after_secs,
+        },
+        workers: w.workers,
+        max_response_bytes: w.max_response_bytes,
+    }
+}
+
+/// Opens a bounded `http.WorkerPool`, mapping `WorkerLimitExceeded` to `BuildError`.
+/// The caller must `share`/`release` handles, `run` the pool in a task and `close` it before
+/// joining; `serve_workers`/`serve_workers_on` provide the usual lifecycle.
+pub fn open_worker_pool(worker: WorkerConfig = WorkerConfig.default()) -> http.WorkerPool
+    needs { std.tasks.Tasks } fails { BuildError } {
+    let cfg: http.WorkerConfig = worker.to_http()
+    try {
+        http.WorkerPool.new(cfg)?
+    } catch {
+        http.WorkerLimitExceeded { requested, limit } => fail BuildError.WorkerLimitExceeded { requested, limit },
+    }
+}
+
+/// Serves the provided `http.Exchange` with an active bounded worker lane and Dracula `Config`.
+///
+/// The caller provides `http.Exchange`, `http.WorkerHandler`, `http.Ticker`, `http.SseHub`,
+/// `http.PipeLane`, `std.tasks.Tasks = std.tasks.PoolTasks` and the host services. Worker routes
+/// register with `BodyPlan.Worker`; queue-full answers `503` with the configured `Retry-After`.
+/// Signal drain, binding and route-conflict handling match `serve_streaming`.
+///
+/// pkg/http does not expose a per-response worker timeout or cancellation of a running
+/// `WorkerHandler.handle`; close/drain releases queued work but waits for started handlers.
+pub fn serve_workers(cfg: Config = Config.default(), worker: WorkerConfig = WorkerConfig.default()) -> ()
+    needs {
+        http.Exchange,
+        http.WorkerHandler,
+        http.Ticker,
+        http.SseHub,
+        http.PipeLane,
+        std.tasks.Tasks,
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Signals,
+    }
+    fails { BuildError, std.sys.IoError } {
+    cfg.validate()?
+    // Open the signal watcher before PoolTasks starts native worker threads so Linux inherits
+    // the blocked-signal mask and SIGTERM reaches the drain loop instead of killing a worker.
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer signals.close() ?? ()
+    let pool: http.WorkerPool = open_worker_pool(worker)?
+    defer pool.release()
+    scope {
+        let job = fork {
+            pool.run()
+        }
+        defer {
+            pool.close()
+            std.tasks.Task.join_ok<()>(move job)
+        }
+        provide { http.WorkerLane.FromPool(pool) } {
+            serve_streaming_with_signals(cfg, signals)?
+        }
+    }
+}
+
+/// Serves the provided `http.Exchange` with an active worker lane on a caller-owned listener
+/// until scope cancellation or drain. The caller keeps ownership of `listener`.
+pub fn serve_workers_on(listener: std.os.Fd, cfg: Config = Config.default(), worker: WorkerConfig = WorkerConfig.default()) -> ()
+    needs {
+        http.Exchange,
+        http.WorkerHandler,
+        http.Ticker,
+        http.SseHub,
+        http.PipeLane,
+        std.tasks.Tasks,
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+    }
+    fails { BuildError, std.sys.IoError } {
+    cfg.validate()?
+    let pool: http.WorkerPool = open_worker_pool(worker)?
+    defer pool.release()
+    scope {
+        let job = fork {
+            pool.run()
+        }
+        defer {
+            pool.close()
+            std.tasks.Task.join_ok<()>(move job)
+        }
+        provide { http.WorkerLane.FromPool(pool) } {
+            serve_streaming_on(listener, cfg)?
+        }
+    }
+}

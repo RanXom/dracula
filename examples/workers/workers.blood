@@ -1,0 +1,105 @@
+/// Blocking worker example over the pkg/http worker lane: a slow worker route keeps the reactor
+/// responsive, queue-full sheds with Retry-After, and shared state crosses from worker to inline.
+namespace example.workers
+
+@derive(Copy)
+priv struct WorkState {
+    started: u64,
+    completed: u64,
+}
+
+priv shareable service WorkStats {
+    fn started();
+    fn completed();
+    fn started_count() -> u64;
+    fn completed_count() -> u64;
+}
+
+priv layer WorkStatsMem: WorkStats {
+    let state: std.sync.Mutex<WorkState> = std.sync.Mutex.new(WorkState { started: 0, completed: 0 })
+
+    fn started() {
+        std.sync.Mutex.with<WorkState, ()>(state, |mut s: WorkState| {
+            s.started += 1u64
+        })
+    }
+
+    fn completed() {
+        std.sync.Mutex.with<WorkState, ()>(state, |mut s: WorkState| {
+            s.completed += 1u64
+        })
+    }
+
+    fn started_count() -> u64 {
+        std.sync.Mutex.with<WorkState, u64>(state, |mut s: WorkState| -> u64 { s.started })
+    }
+
+    fn completed_count() -> u64 {
+        std.sync.Mutex.with<WorkState, u64>(state, |mut s: WorkState| -> u64 { s.completed })
+    }
+}
+
+priv layer WorkHandler: http.WorkerHandler needs { WorkStats, std.sys.Clock } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == 0u32 {
+            WorkStats.started()
+            let start: u64 = std.sys.Clock.now()
+            while std.sys.Clock.now() - start < 350_000_000u64 {
+                // Simulated blocking work on the worker thread.
+            }
+            let body: [u8] = req.body_bytes()
+            let text: str = (try std.bytes.to_str(body)).ok() ?? ""
+            WorkStats.completed()
+            let done: u64 = WorkStats.completed_count()
+            return http.Outcome.Reply(http.Response.text(200u16, "worked $text $done\n"))
+        }
+        http.Outcome.Reply(http.Response.text(200u16, "worker-other\n"))
+    }
+}
+
+priv layer WorkExchange: http.Exchange needs { WorkStats } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.push_prefix("/api")?
+        b.add_with_plan(
+            http.Method.Post,
+            "/work",
+            0u32,
+            http.BodyPlan.Worker { max_bytes: Option.Some(1024u64) },
+        )?
+        b.add(http.Method.Get, "/inline", 1u32)?
+        b.add(http.Method.Get, "/stats", 2u32)?
+        let _ = b.pop_prefix()
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        match req.route_id() {
+            1u32 => http.Outcome.Reply(http.Response.text(200u16, "inline\n")),
+            2u32 => {
+                let s: u64 = WorkStats.started_count()
+                let c: u64 = WorkStats.completed_count()
+                http.Outcome.Reply(http.Response.text(200u16, "started=$s completed=$c\n"))
+            },
+            _ => http.Outcome.Reply(http.Response.status(404u16)),
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide {
+        std.sys.Host,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Ticker.None,
+        http.SseHub.None,
+        http.PipeLane.None,
+        WorkStatsMem,
+        WorkHandler,
+        WorkExchange,
+    } {
+        dracula.serve_workers(dracula.Config {}, dracula.WorkerConfig {
+            workers: 1u64,
+            max_in_flight: 1u64,
+            retry_after_secs: Option.Some(3u64),
+            max_response_bytes: 4096u64,
+        })?
+    }
+}

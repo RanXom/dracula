@@ -34,6 +34,7 @@ priv fn effectful_conflict(err: http.RouteConflict) -> BuildError {
 pub fn serve_effectful(cfg: Config = Config.default()) -> ()
     needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals }
     fails { BuildError, std.sys.IoError } {
+    cfg.validate()?
     effectful_compile()?
     let listener: std.os.Fd = open_listener(cfg)?
     defer std.sys.Net.close(move listener) ?? ()
@@ -58,6 +59,7 @@ pub fn serve_effectful(cfg: Config = Config.default()) -> ()
 pub fn serve_effectful_on(listener: std.os.Fd, cfg: Config = Config.default()) -> ()
     needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { BuildError, std.sys.IoError } {
+    cfg.validate()?
     effectful_compile()?
     let options = effectful_options(cfg)
     try {
