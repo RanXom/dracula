@@ -1,6 +1,6 @@
 # Dracula
 
-Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.5.0`.
+Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.6.0`.
 
 It gives small services the ergonomics of route tables, handlers, middleware, JSON helpers, shared state and graceful shutdown while keeping the framework surface small and bounded. Parsing, deadlines, body limits, framing and drain stay in `pkg/http`.
 
@@ -20,6 +20,8 @@ It gives small services the ergonomics of route tables, handlers, middleware, JS
 - Bounded worker lane helpers over `pkg/http` `WorkerPool`: `WorkerConfig`, `open_worker_pool`, `serve_workers` and `serve_workers_on` with queue caps, `503` shedding + `Retry-After`, response-size caps and shared-state rules.
 - In-process `SO_REUSEPORT` shards for pure `App<S>` via `serve_shards`, `serve_shards_until` and `serve_shards_on`, `Config.shards` validation and per-shard state factories.
 - Process-supervisor example with pre-bind readiness probes, crash restart with exponential backoff, SIGHUP rolling restart and SIGTERM cleanup.
+- Operations server `serve_ops`/`serve_ops_on`: reserved `/healthz`, `/readyz` and `/metrics`, pluggable `HealthCheck`, bounded structured access logs, request IDs, explicit forwarded-header trust, cooperative per-route timeouts and a validated SIGHUP-reloadable settings file.
+- Metrics hooks and text exposition: `Metrics` service (`Metrics.Memory`/`Metrics.Null`), `MetricsSnapshot`, fixed-bucket latency histogram, worker queue/overload counters and `ObservedExchange`/`MeteredWorkerLane`/`serve_workers_observed` wrappers for `http.Exchange`/worker paths.
 
 ## Quick start
 
@@ -63,6 +65,7 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 - `examples/workers/workers.blood` - blocking `/api/work` worker route beside inline `/api/inline`, shared `WorkStats` service state, `503` + `Retry-After` queue shedding and body caps.
 - `examples/shards/shards.blood` - four per-shard `App<ShardState>` instances behind one `SO_REUSEPORT` port.
 - `examples/supervisor/` - supervisor + `SO_REUSEPORT` worker server binaries demonstrating crash restart and rolling replacement.
+- `examples/ops/ops.blood` - pure operations server with file-backed readiness, structured access logs, request IDs, forwarded-header trust reload, `/metrics` and a cooperative timeout route.
 - `examples/capped/capped.blood` - a one-connection cap used by the overload test.
 
 ### Route groups and named routes
@@ -133,6 +136,37 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 - In-process shards for pure apps: `serve_shards(cfg, make_app)` binds `cfg.shards` `SO_REUSEPORT` listeners, calls `make_app(shard_id)` and `App.finish()` on each shard task, and stops on SIGINT/SIGTERM. `serve_shards_until(cfg, stop, make_app)` and `serve_shards_on(listeners, stop, make_app, cfg)` expose the same loop for embedding/tests. Each shard is a separate `App<S>` with isolated state; `Config.shards == 0` fails `BuildError.InvalidConfig` before binding.
 - Pure shards have no graceful drain or reload handle (`serve_sharded_until` closes sockets on stop) and cannot use `SseHub`/`WorkerLane`/`Ticker`/`PipeLane`. For multi-core effectful/streaming servers, run multiple processes on one port with `reuseport: true` under a supervisor. `examples/supervisor` shows the POSIX process model: it spawns N workers, waits until each new pid answers `/` before treating it as ready, restarts crashed children with exponential backoff (100 ms doubling to 5 s), rolls all children on SIGHUP (start replacement, verify pid, then SIGTERM old), and terminates children on SIGINT/SIGTERM. `SO_REUSEPORT` is POSIX-only; Windows cannot use this multi-process model.
 
+### Operations and observability
+
+`dracula.serve_ops` serves a pure `App<S>` with health probes, metrics, structured access logs, request IDs, forwarded-header trust and a reloadable policy file, without requiring pure handlers to carry IO services:
+
+```blood
+provide {
+    std.sys.Host,
+    dracula.HealthCheck.Default,  // or a custom HealthCheck layer (files, state, backing services)
+    std.Log.Null,                 // replace with a std.Log layer to ship access events
+} {
+    let app = dracula.App.new(State { hits: 0 })
+    app.get("/", home)
+    app.route_timeout(.Get, "/slow", 50)  // cooperative budget in milliseconds
+    dracula.serve_ops(app, dracula.Config {}, dracula.OpsConfig {
+        settings_path: Option.Some("ops.conf"),
+    })?
+}
+```
+
+- Reserved paths (`/healthz`, `/readyz`, `/metrics`) are answered outside the app, accept `GET`/`HEAD` (other methods get `405` with `Allow: GET, HEAD`), add `Cache-Control: no-store`, and are excluded from request metrics and access logs. Draining flips `/readyz` to `503` while `/healthz` stays live.
+- `HealthCheck` is a provided service (`check(HealthKind.Live|Ready) -> HealthStatus.Healthy|Unhealthy`). `serve_ops` evaluates checks at startup and every `OpsConfig.health_interval_ms` (`10..60000`, default `250`) outside handler dispatch, caching only the flags; probe responses stay generic (`ok`, `unhealthy`, `not ready`, `not ready (draining)`).
+- `OpsRuntime` (`access_log`, `request_id`, `metrics`, `trusted_forwarded_hops` 0..8) is parsed from a bounded `key=value` file (`std.text`/lines limits: 4 KiB, 32 lines, known keys only, duplicates and malformed booleans rejected). `serve_ops` reads it at startup (`BuildError.InvalidConfig` rejects bad config before serving) and re-reads it on `SIGHUP`; invalid reloads are logged and counted, keeping the previous policy. Listener, limits, `health_interval_ms` and `settings_path` are startup-only and need a restart.
+- Request IDs: `serve_ops` echoes a validated client `X-Request-Id` (1..128 visible ASCII bytes) or generates `rq-N`, adds the header when enabled and exposes it through `Ctx.request_id()`. Forwarded metadata (`Ctx.client_ip()`, `Ctx.forwarded_proto()`, `Ctx.forwarded_host()`) comes only from validated `Forwarded`/`X-Forwarded-*` headers when `trusted_forwarded_hops` is non-zero; `0` ignores them and `>8` is rejected. Hop selection walks trusted entries from the right; header bytes/elements are capped (2 KiB/16). This is explicit deployment trust, not peer-IP verification: `pkg/http` exposes no peer address.
+- Access logs are structured `std.Log` events (`target = "dracula.access"`, message `"request"`, fields `method`, `path` (capped 200 bytes), `status`, `bytes`, `duration_ms`, `request_id`, `client_ip`). `serve_ops` queues at most 64 events per turn and flushes after each reactor turn; drops increment `dracula_log_records_dropped_total`. Bodies, query strings and `Authorization` headers are never logged.
+- Metrics cover request totals, response status classes (`1xx`..`5xx`), a 13-bucket cumulative latency histogram (`1..10000` ms and `+Inf`), in-flight gauge, worker queue depth, worker overload drops, optional connection count, log drops and config reload success/failure. `Metrics.Memory`/`Metrics.Null` implement the shareable `Metrics` service; `MetricsState` provides the same single-threaded accumulator, snapshot and Prometheus-style text exposition. `MetricsSnapshot.connections` stays `.None` unless a hook calls `Metrics.set_connections` (`pkg/http` exposes no active connection count).
+- Per-route timeouts are cooperative, not preemptive: `App.route_timeout(method, pattern, ms)` sets a budget and dispatch returns `504 Gateway Timeout` after the handler/chain returns if the budget elapsed; handlers can stop early with `Ctx.timed_out()`, `Ctx.deadline_ms()` or `Ctx.timeout_ms()`. `pkg/http` cannot cancel a running handler.
+- Exchange/worker paths get observation layers: `ObservedExchange` records response metrics and reduced access events on `on_send`; `MeteredWorkerLane` updates queue depth and overload drop counts; `serve_workers_observed` wraps `serve_workers` with both. Parser, body and header refusals handled before Exchange hooks are not counted.
+- `examples/ops` demonstrates these features over real sockets; `examples/workers` uses `serve_workers_observed` and exposes `/api/metrics`.
+
+See [docs/public-api.md](docs/public-api.md#operations-and-observability-v06) for the full contracts and limits.
+
 ### Effectful handlers
 
 Effectful endpoints keep using `pkg/http`'s service/layer model so handlers can access files, clocks, databases or outbound clients through `needs`. Dracula keeps the pure `App<S>` unchanged and adds a small bridge for serving and testing those `http.App` services:
@@ -159,7 +193,7 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 
 ## Repository layout
 
-- `src/app/`, `src/request/`, `src/effectful/`, `src/streaming/` and `src/workers/` - library modules, with sibling tests beside them.
+- `src/app/`, `src/request/`, `src/effectful/`, `src/streaming/`, `src/workers/` and `src/ops/` - library modules, with sibling tests beside them.
 - `src/tests/app/` and `src/tests/socket/` - cross-cutting, property and socket test suites.
 - `examples/<name>/` - runnable examples and their tests.
 - `bench/fixtures/` - Blood microbenchmarks and server fixtures; `bench/loadgen/` - Go load generator; `bench/*.py` and `bench/*.sh` - runners and report tools.
@@ -187,31 +221,32 @@ blood lint .
 
 Measured on the release host (16 vCPU, shared by server and load generator, 2 s cells, 500 ms warmup):
 
-- Closed-loop keep-alive plain text at concurrency 16: 89,713 req/s, p50 0.143 ms.
-- Raw `pkg/http` Handler baseline: 108,384 req/s; `pkg/http` App serving 105,646 req/s. Dracula reaches about 82.8% of raw Handler goodput and about 84.9% of `pkg/http` App serving in this run.
+- Closed-loop keep-alive plain text at concurrency 16: 90,068 goodput/s in the comparison run (87,702 in the suite run), p50 0.144 ms.
+- Raw `pkg/http` Handler baseline: 107,542 goodput/s; `pkg/http` App serving 105,731. Dracula reaches about 83.8% of raw Handler goodput and about 85.2% of `pkg/http` App serving in this run.
 - Open-loop offered rates of 20k, 40k, 60k and 75k req/s all delivered with zero errors and zero overload drops.
-- In-memory plain dispatch: 1,434 ns median. Router match: 6.15 ns static, 23.72 ns parameter, 60.10 ns wildcard, 12.97 ns miss.
-- Benchmark fixture binaries are 763 to 970 KiB; the streaming example is 1.51 MiB and the workers example 1.31 MiB.
-- Pinned 1-core server (loadgen on a separate core): 1,000 idle keep-alive connections held at RSS 2,888 KiB with fds returning 6 -> 1,006 -> 6; 10-minute soak at 70% of measured peak delivered 13,816,016 of 13,829,663 iterations (99.90%, RSS 2,472-2,488 KiB, fds 6-70, 13,647 client-side scheduler overload drops); 120% offered load recovered to 101.0% of baseline closed-loop goodput with the server alive.
+- In-memory plain dispatch: 1,487 ns median. Router match: 6.18 ns static, 24.38 ns parameter, 63.12 ns wildcard, 13.15 ns miss.
+- v0.5 pinned-host long-run evidence (not re-run for v0.6): 1,000 idle connections at RSS 2,888 KiB/fds 6 -> 1,006 -> 6; 10-minute soak delivered 13,816,016 of 13,829,663 iterations (99.90%, 13,647 client-side scheduler drops); 120% overload recovered to 101.0% of baseline.
 
 The 90% raw-goodput and 2 us p50-delta targets were missed; see the release notes and full benchmark report in the project docs for the breakdown and open follow-ups.
 
 ## Known limits
 
 - Handlers are pure function pointers and cannot call Blood services directly. Prepare data in `main` or state, or use `pkg/http` layers for effectful work.
-- v0.5 serves cleartext HTTP/1.1 with one reactor thread per process or shard. TLS, HTTP/2, static files and persistent WebSocket sessions remain out of scope.
+- v0.6 serves cleartext HTTP/1.1 with one reactor thread per process or shard. TLS, HTTP/2, static files, cookies, per-route body limits and persistent WebSocket sessions remain out of scope.
 - Worker routes need the `Exchange` path; pure `App<S>` has no worker offload. pkg/http exposes no response timeout or running-handler cancellation yet.
 - Pure `App<S>` shards have per-shard state and no drain/reload handle; multi-core effectful/streaming serving uses separate processes with `reuseport: true` (POSIX only).
 - One global `max_body` applies on the raw handler path; per-route body limits are not available.
 - Runtime traps exit with status 101 and skip drain; run servers under a supervisor (see `examples/supervisor`).
 - `Next.run` is one-shot by convention; calling it twice runs the rest of the chain twice.
+- Route timeouts are cooperative only: dispatch checks the elapsed budget after the handler returns and `Ctx.timed_out()` lets handlers stop early; pkg/http cannot preempt a running handler. Worker response timeout/cancellation is still an upstream gap.
+- Forwarded-header trust is a static trusted-hop count from explicit config, not peer-IP verification; pkg/http exposes no peer address or TLS/scheme data. Parser/body/accept refusals never reach Exchange hooks, so access logs and metrics count only dispatched/exchange-produced responses. Connection count is unset unless supplied with `Metrics.set_connections`.
+- `/metrics` is a small bounded text exposition only; no hosted dashboard or OpenTelemetry SDK ships. `serve_ops` is separate from `serve`/`serve_effectful`/`serve_streaming`; reload applies only `OpsRuntime` settings, not listener/limit/health-interval changes.
 - `App` is linear. In tests, place `defer App.close(move app)` right after `App.new` so early `?` returns release state.
-- Route groups, cookies, custom 404/405 handlers and configuration reload are post-v0.1 work.
 
 ## Documentation
 
 - [docs/public-api.md](docs/public-api.md) - routes, handlers, middleware, request/response helpers, config, testing and escape hatches.
-- [CHANGELOG.md](CHANGELOG.md) - `v0.1.0` release notes, verification and measured results.
+- [CHANGELOG.md](CHANGELOG.md) - `v0.6.0` and earlier release notes, verification and measured results.
 - [AGENTS.md](AGENTS.md) - repository layout, tooling and workflow notes for agents.
 
 ## License
