@@ -463,6 +463,137 @@ def scenario_auth(binary):
         expect(rc == 0, f"auth SIGTERM rc {rc}")
 
 
+def scenario_streaming(binary):
+    with Server(binary) as srv:
+        status, _, body = request("GET", "/api/chunks")
+        expect(status == 401 and body == b"unauthorized\n", f"streaming unauth chunks {status} {body!r}")
+        status, headers, body = request("GET", "/api/chunks", {"Authorization": "Bearer stream-secret"})
+        expect(status == 200, f"streaming chunks status {status}")
+        expect(body == b"chunk-one\nchunk-two\nchunk-three\n", f"streaming chunks body {body!r}")
+        expect(headers.get("Transfer-Encoding", "").lower() == "chunked", f"streaming chunks TE {headers}")
+
+        def open_sse():
+            sock = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+            sock.settimeout(3.0)
+            sock.sendall(
+                b"GET /api/events HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer stream-secret\r\n\r\n"
+            )
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = sock.recv(4096)
+                expect(chunk, "SSE closed before response headers")
+                buf += chunk
+            expect(b"HTTP/1.1 200 OK" in buf and b"text/event-stream" in buf, f"SSE head {buf[:180]!r}")
+            return sock, buf
+
+        sse, buf = open_sse()
+        time.sleep(0.1)
+        status, _, body = request("GET", "/api/notify", {"Authorization": "Bearer stream-secret"})
+        expect(status == 200 and body == b"published 1\n", f"SSE publish {status} {body!r}")
+        deadline = time.time() + 3.0
+        while b"data: hello from streaming" not in buf and time.time() < deadline:
+            chunk = sse.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        expect(
+            b"event: update\n" in buf and b"id: 1\n" in buf and b"data: hello from streaming\n\n" in buf,
+            f"SSE event missing: {buf[-240:]!r}",
+        )
+        sse.close()
+        time.sleep(0.15)
+        status, _, body = request("GET", "/api/subscribers", {"Authorization": "Bearer stream-secret"})
+        expect(status == 200 and body == b"subscribers 0\n", f"SSE cleanup subscribers {body!r}")
+
+        # A stalled client with a frame larger than the 4 KiB queue is closed and unsubscribed.
+        slow, _ = open_sse()
+        status, _, body = request("GET", "/api/notify-big", {"Authorization": "Bearer stream-secret"})
+        expect(status == 200, f"SSE big publish {status} {body!r}")
+        deadline = time.time() + 2.0
+        subs = b""
+        while time.time() < deadline:
+            _, _, subs = request("GET", "/api/subscribers", {"Authorization": "Bearer stream-secret"})
+            if subs == b"subscribers 0\n":
+                break
+            time.sleep(0.05)
+        expect(subs == b"subscribers 0\n", f"slow SSE subscriber not cleaned: {subs!r}")
+        slow.close()
+        status, _, _ = request("GET", "/api/chunks", {"Authorization": "Bearer stream-secret"})
+        expect(status == 200, f"streaming server unhealthy after overflow {status}")
+        rss_kb = 0
+        try:
+            with open(f"/proc/{srv.proc.pid}/status", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        rss_kb = int(line.split()[1])
+        except OSError:
+            pass
+        expect(rss_kb < 102400, f"streaming RSS after slow-client overflow: {rss_kb} KiB")
+
+        # WebSocket handshake with an early masked text frame is echoed through pkg/http's codec.
+        key = "dGhlIHNhbXBsZSBub25jZQ=="
+        payload = b"hello"
+        mask = b"\x01\x02\x03\x04"
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        frame = bytes([0x81, 0x80 | len(payload)]) + mask + masked
+        ws = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+        ws.settimeout(3.0)
+        ws.sendall(
+            (
+                "GET /api/ws HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer stream-secret\r\n"
+                "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n\r\n"
+            ).encode()
+            + frame
+        )
+        data = b""
+        deadline = time.time() + 3.0
+        while b"hello" not in data and time.time() < deadline:
+            try:
+                chunk = ws.recv(4096)
+            except (ConnectionResetError, socket.timeout):
+                break
+            if not chunk:
+                break
+            data += chunk
+        ws.close()
+        expect(b"101 Switching Protocols" in data, f"WS 101 missing: {data[:200]!r}")
+        expect(b"hello" in data, f"WS echo missing: {data[-200:]!r}")
+
+        unauth_ws = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+        unauth_ws.settimeout(3.0)
+        unauth_ws.sendall(
+            (
+                "GET /api/ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n\r\n"
+            ).encode()
+        )
+        denied = b""
+        while b"\r\n\r\n" not in denied:
+            chunk = unauth_ws.recv(4096)
+            if not chunk:
+                break
+            denied += chunk
+        unauth_ws.close()
+        expect(b"HTTP/1.1 401 " in denied and b"101 Switching" not in denied, f"WS auth {denied[:180]!r}")
+
+        # Drain with an open SSE stream: client gets closed and process exits 0 within drain.
+        sse2, _ = open_sse()
+        rc, _, err = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"streaming SIGTERM rc {rc} {err!r}")
+        sse2.settimeout(1.0)
+        try:
+            while True:
+                chunk = sse2.recv(4096)
+                if not chunk:
+                    break
+        except (socket.timeout, ConnectionResetError):
+            pass
+        sse2.close()
+        print(f"system: streaming ok, rss={rss_kb} KiB")
+
+
 def main():
     hello = build("example.hello.main", "hello")
     scenario_hello(hello)
@@ -475,6 +606,8 @@ def main():
     auth = build("example.auth.main", "auth")
     scenario_auth(auth)
     print("system: auth ok")
+    streaming = build("example.streaming.main", "streaming")
+    scenario_streaming(streaming)
     scenario_wire_limits(hello)
     print("system: wire limits ok")
     scenario_drain(hello)
