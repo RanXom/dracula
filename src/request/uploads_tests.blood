@@ -1,0 +1,42 @@
+namespace dracula
+
+test "TempUpload writes exclusively and cleanup removes the file" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/uploads")?
+        let bytes: Vec<u8> = [104u8, 105u8, 33u8]
+        let upload = TempUpload.create("/uploads", "part-1.bin", bytes.view_of())?
+        let path: str = TempUpload.path(upload)
+        let len: u64 = TempUpload.len(upload)
+        let existed: bool = std.sys.Fs.exists("/uploads/part-1.bin") ?? false
+        TempUpload.cleanup(move upload)?
+        let now_exists: bool = std.sys.Fs.exists("/uploads/part-1.bin")?
+        assert path == "/uploads/part-1.bin"
+        assert len == 3u64
+        assert existed && !now_exists
+    }
+}
+
+test "TempUpload refuses to overwrite an existing path and supports empty files" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/uploads")?
+        let first = TempUpload.create("/uploads", "dup.bin", std.bytes.of_str("first"))?
+        defer TempUpload.cleanup(move first) ?? ()
+        let existed: bool = try {
+            let dup = TempUpload.create("/uploads", "dup.bin", std.bytes.of_str("second"))?
+            TempUpload.cleanup(move dup) ?? ()
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is std.sys.IoKind.Exists,
+        }
+        let kept: str = std.sys.Fs.read_text("/uploads/dup.bin")?
+        let empty = TempUpload.create("/uploads", "empty.bin", b"")?
+        let empty_len: u64 = TempUpload.len(empty)
+        let empty_path: str = TempUpload.path(empty)
+        TempUpload.cleanup(move empty)?
+        let empty_exists: bool = std.sys.Fs.exists(empty_path)?
+        assert existed
+        assert kept == "first"
+        assert empty_len == 0u64
+        assert !empty_exists
+    }
+}

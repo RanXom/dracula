@@ -1,0 +1,83 @@
+/// Cookie parsing and response `Set-Cookie` helpers for pure handlers. Cookies are validated by
+/// `pkg/http`; signed or encrypted cookies are deliberately not built in because Blood's crypto
+/// is pre-alpha and unaudited, so sign through an injected service or at a trusted proxy.
+namespace dracula
+
+/// RFC 6265bis `SameSite` attribute for [[CookieOptions]].
+@derive(Copy, Eq, Show)
+pub enum SameSite {
+    Strict,
+    Lax,
+    None,
+}
+
+/// Response cookie attributes. Defaults match `pkg/http`: `HttpOnly`, `Secure`, `SameSite=Lax`,
+/// `Path=/`, no `Max-Age` (session cookie).
+pub struct CookieOptions {
+    pub http_only: bool = true,
+    pub secure: bool = true,
+    pub same_site: SameSite = SameSite.Lax,
+    pub path: str = "/",
+    pub max_age: Option<u64> = Option.None,
+}
+
+pub const MAX_COOKIE_NAME_BYTES: u64 = 64u64
+pub const MAX_COOKIE_VALUE_BYTES: u64 = 4_096u64
+pub const MAX_COOKIE_PATH_BYTES: u64 = 512u64
+
+pub fn CookieOptions.default() -> CookieOptions {
+    CookieOptions {}
+}
+
+priv fn to_http_same_site(site: SameSite) -> http.SameSite {
+    match site {
+        .Strict => http.SameSite.Strict,
+        .Lax => http.SameSite.Lax,
+        .None => http.SameSite.None,
+    }
+}
+
+/// Injected signing/verification seam for signed or encrypted cookies. Dracula ships no built-in
+/// signer because Blood's cryptography (`std.crypto`, BLAKE3, TLS) is pre-alpha and unaudited;
+/// effectful `http.App`/`http.Exchange` layers provide a layer backed by an audited service or
+/// terminate signing at a trusted proxy. Pure `App<S>` handlers cannot call services, so keep
+/// signing at the effectful boundary or pre-sign values in setup code.
+pub shareable service CookieSigner {
+    fn sign(payload: str) -> Option<str>;
+    fn verify(token: str) -> Option<str>;
+}
+
+/// Reads cookie `name` from the request `Cookie` header (first matching pair, trimmed and
+/// unquoted per RFC 6265 §5.4). Invalid cookie syntax never traps and returns `None`.
+pub fn Ctx.cookie<S: std.Portable>(c: Ctx<S>, name: str) -> Option<str> {
+    http.cookie_str_opt(c.req.wire(), c.req.rx.view_of(), name)
+}
+
+/// Appends a validated `Set-Cookie` response header for `name=value` with `options`. Returns
+/// `false` and changes nothing when the name, value or attributes are invalid (including CR/LF,
+/// `;`, over-length values, or `SameSite=None` without `Secure`). Multiple calls append in order.
+pub fn Ctx.set_cookie<S: std.Portable>(
+    mut c: Ctx<S>,
+    name: str,
+    value: str,
+    options: CookieOptions = CookieOptions {},
+) -> bool {
+    if name.len == 0u64 || name.len > MAX_COOKIE_NAME_BYTES { return false }
+    if value.len > MAX_COOKIE_VALUE_BYTES || options.path.len > MAX_COOKIE_PATH_BYTES { return false }
+    let attrs = http.CookieOptions {
+        http_only: options.http_only,
+        secure: options.secure,
+        same_site: to_http_same_site(options.same_site),
+        path: options.path.clone(),
+        max_age: options.max_age,
+    }
+    match http.Cookie.format(name, value, attrs) {
+        .Some(formatted) => c.add_header("Set-Cookie", formatted),
+        .None => false,
+    }
+}
+
+/// Appends a `Set-Cookie` header that expires `name` (`Max-Age=0`, empty value) at `path`.
+pub fn Ctx.clear_cookie<S: std.Portable>(mut c: Ctx<S>, name: str, path: str = "/") -> bool {
+    c.set_cookie(name, "", CookieOptions { max_age: Option.Some(0u64), path: path.clone() })
+}

@@ -1,0 +1,128 @@
+namespace dracula
+
+priv fn cookie_show(mut c: Ctx<()>) {
+    let a: str = c.cookie("a") ?? "missing"
+    let sid: str = c.cookie("sid") ?? "missing"
+    c.text(200u16, "a=$a sid=$sid\n")
+}
+
+priv fn cookie_set_full(mut c: Ctx<()>) {
+    let first: bool = c.set_cookie("sid", "abc123", CookieOptions { max_age: Option.Some(3600u64) })
+    let second: bool = c.set_cookie(
+        "prefs",
+        "dark",
+        CookieOptions { http_only: false, secure: true, same_site: SameSite.Strict, path: "/app" },
+    )
+    let bad: bool = c.set_cookie("bad", "line\r\nX-Evil: 1")
+    let conflict: bool = c.set_cookie("weak", "x", CookieOptions { secure: false, same_site: SameSite.None })
+    c.text(200u16, "ok $first $second $bad $conflict\n")
+}
+
+priv fn cookie_clear(mut c: Ctx<()>) {
+    let ok: bool = c.clear_cookie("sid", "/app")
+    c.text(200u16, "clear $ok\n")
+}
+
+priv fn cookie_injection(mut c: Ctx<()>) {
+    let a: bool = c.set_cookie("bad;name", "v")
+    let b: bool = c.set_cookie("bad name", "v")
+    let d: bool = c.set_cookie("ok", "a;b")
+    let e: bool = c.set_cookie("ok", "v", CookieOptions { path: "/\r\nX-Evil: 1" })
+    let f: bool = c.set_cookie("ok", "v", CookieOptions { path: "relative" })
+    c.text(200u16, "$a $b $d $e $f\n")
+}
+
+priv fn cookie_limits(mut c: Ctx<()>) {
+    let big_name: str = std.text.repeat("n", MAX_COOKIE_NAME_BYTES + 1u64)
+    let big_value: str = std.text.repeat("v", MAX_COOKIE_VALUE_BYTES + 1u64)
+    let big_path: str = std.text.with_capacity(MAX_COOKIE_PATH_BYTES + 1u64)
+    big_path.push("/")
+    big_path.push(std.text.repeat("p", MAX_COOKIE_PATH_BYTES))
+    let r1: bool = c.set_cookie(big_name, "x")
+    let r2: bool = c.set_cookie("ok", big_value)
+    let r3: bool = c.set_cookie("ok", "v", CookieOptions { path: big_path })
+    let r4: bool = c.set_cookie("ok", "v", CookieOptions { path: "relative" })
+    let exact: str = std.text.repeat("v", MAX_COOKIE_VALUE_BYTES)
+    let r5: bool = c.set_cookie("edge", exact)
+    c.text(200u16, "$r1 $r2 $r3 $r4 $r5\n")
+}
+
+test "Ctx.cookie reads the first matching RFC 6265 pair and tolerates malformed input" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/cookies", cookie_show)
+    let res = app.call(.Get, "/cookies", "Cookie: a=1; sid=\"abc123\"; a=2\r\n")?
+    assert res.status() == 200u16
+    assert res.text() == "a=1 sid=abc123\n"
+    let missing = app.call(.Get, "/cookies")?
+    assert missing.text() == "a=missing sid=missing\n"
+    let weird = app.call(.Get, "/cookies", "Cookie: ;;; ==; a = spaced ; sid\r\n")?
+    assert weird.status() == 200u16
+    assert weird.text() == "a=spaced sid=missing\n"
+    let empty = app.call(.Get, "/cookies", "Cookie: a=\r\n")?
+    assert empty.text() == "a= sid=missing\n"
+    let malformed = app.call(.Get, "/cookies", "Cookie: a=1; broken; sid=ok\r\n")?
+    assert malformed.status() == 200u16
+    assert malformed.text() == "a=1 sid=ok\n"
+}
+
+test "Ctx.set_cookie appends validated Set-Cookie headers and defaults attributes" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/set", cookie_set_full)
+    let res = app.call(.Get, "/set")?
+    assert res.status() == 200u16
+    assert res.text() == "ok true true false false\n"
+    let hdr: str = res.header("Set-Cookie") ?? ""
+    assert hdr == "sid=abc123; Path=/; Max-Age=3600; SameSite=Lax; Secure; HttpOnly"
+    assert !hdr.contains("bad")
+}
+
+test "Ctx.clear_cookie expires a cookie at the requested path" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/clear", cookie_clear)
+    let res = app.call(.Get, "/clear")?
+    assert res.text() == "clear true\n"
+    assert (res.header("Set-Cookie") ?? "") == "sid=; Path=/app; Max-Age=0; SameSite=Lax; Secure; HttpOnly"
+}
+
+test "Ctx.set_cookie enforces name, value and path caps" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/limits", cookie_limits)
+    let res = app.call(.Get, "/limits")?
+    assert res.text() == "false false false false true\n"
+    assert res.header("Set-Cookie") is .Some(v) && v.starts_with("edge=vvv")
+}
+
+
+priv layer MockCookieSigner: CookieSigner {
+    fn sign(payload: str) -> Option<str> {
+        Option.Some("mock.${payload}")
+    }
+    fn verify(token: str) -> Option<str> {
+        if !token.starts_with("mock.") { return Option.None }
+        Option.Some(token[5u64..].clone())
+    }
+}
+
+test "CookieSigner is an injectable signing seam without built-in crypto" {
+    provide { MockCookieSigner } {
+        let signed: str = CookieSigner.sign("session-7") ?? ""
+        assert signed == "mock.session-7"
+        assert CookieSigner.verify(signed) is .Some(v) && v == "session-7"
+        assert CookieSigner.verify("bad") is .None
+    }
+}
+
+
+test "Ctx.set_cookie rejects names, values and paths that could inject headers" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/inject", cookie_injection)
+    let res = app.call(.Get, "/inject")?
+    assert res.text() == "false false false false false\n"
+    assert res.header("Set-Cookie") is .None
+    assert res.header("X-Evil") is .None
+}
