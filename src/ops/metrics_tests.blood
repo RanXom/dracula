@@ -1,0 +1,77 @@
+namespace dracula
+
+test "MetricsState records bounded counters, status classes and latency buckets" {
+    let m: MetricsState = MetricsState.new()
+    m.record_response(200u16, 500_000u64)
+    m.record_response(404u16, 2_000_000u64)
+    m.record_response(503u16, 50_000_000u64)
+    m.set_in_flight(2u64)
+    m.record_worker_overload_drop()
+    m.set_worker_queue_depth(3u64)
+    m.set_connections(7u64)
+    m.record_log_drop(2u64)
+    m.record_reload_success()
+    m.record_reload_failure()
+    let s: MetricsSnapshot = m.snapshot()
+    assert s.requests == 3u64
+    assert s.status_2xx == 1u64
+    assert s.status_4xx == 1u64
+    assert s.status_5xx == 1u64
+    assert s.status_1xx == 0u64 && s.status_3xx == 0u64
+    assert s.latency_buckets[0] == 1u64
+    assert s.latency_buckets[1] == 2u64
+    assert s.latency_buckets[4] == 3u64
+    assert s.latency_buckets[5] == 3u64
+    assert s.latency_buckets[12] == 3u64
+    assert s.in_flight == 2u64
+    assert s.worker_queue_depth == 3u64
+    assert s.worker_overload_drops == 1u64
+    assert s.connections is .Some(v) && v == 7u64
+    assert s.log_drops == 2u64
+    assert s.config_reloads == 1u64 && s.config_reload_failures == 1u64
+}
+
+test "MetricsState exposition stays valid text and contains fixed metric names" {
+    let m: MetricsState = MetricsState.new()
+    m.record_response(200u16, 1_500_000u64)
+    m.set_worker_queue_depth(2u64)
+    m.record_worker_overload_drop()
+    m.set_connections(5u64)
+    let text: str = m.exposition()
+    assert text.contains("dracula_requests_total 1\n")
+    assert text.contains("dracula_responses_total{class=\"2xx\"} 1\n")
+    assert text.contains("dracula_request_duration_ms_bucket{le=\"1\"} 1\n")
+    assert text.contains("dracula_request_duration_ms_bucket{le=\"5\"} 1\n")
+    assert text.contains("dracula_request_duration_ms_bucket{le=\"+Inf\"} 1\n")
+    assert text.contains("dracula_worker_queue_depth 2\n")
+    assert text.contains("dracula_worker_overload_drops_total 1\n")
+    assert text.contains("dracula_connections 5\n")
+    assert text.contains("# TYPE dracula_requests_total counter\n")
+    assert text.len < 2_500u64
+}
+
+test "Metrics.Memory service exposes snapshot and exposition" {
+    provide { Metrics.Memory } {
+        Metrics.record_response(302u16, 3_000_000u64)
+        Metrics.set_in_flight(1u64)
+        Metrics.record_worker_overload_drop()
+        Metrics.record_log_drop(4u64)
+        let s: MetricsSnapshot = Metrics.snapshot()
+        assert s.requests == 1u64 && s.status_3xx == 1u64
+        assert s.in_flight == 1u64
+        assert s.worker_overload_drops == 1u64
+        assert s.log_drops == 4u64
+        assert s.connections is .None
+        assert Metrics.exposition().contains("dracula_requests_in_flight 1\n")
+    }
+}
+
+test "Metrics.Null is a zero-cost sink with zero snapshot" {
+    provide { Metrics.Null } {
+        Metrics.record_response(200u16, 1_000u64)
+        Metrics.record_worker_overload_drop()
+        let s: MetricsSnapshot = Metrics.snapshot()
+        assert s.requests == 0u64 && s.worker_overload_drops == 0u64
+        assert !Metrics.exposition().contains("dracula_connections")
+    }
+}
