@@ -1,0 +1,429 @@
+/// Operations-aware serving for pure `App<S>`: request IDs, forwarded-header trust, bounded
+/// access logs, metrics snapshot/exposition, health probes, per-route cooperative timeouts and
+/// SIGHUP-reloaded runtime policy on a caller-independent Reactor loop.
+namespace dracula
+
+pub const ACCESS_QUEUE_CAP: u64 = 64u64
+pub const REQUEST_ID_HEADER: str = "X-Request-Id"
+pub const HEALTH_PATH: str = "/healthz"
+pub const READY_PATH: str = "/readyz"
+pub const METRICS_PATH: str = "/metrics"
+priv const MAX_ACCESS_PATH_BYTES: u64 = 200u64
+
+priv struct AccessEvent {
+    priv method: Method,
+    priv path: str,
+    priv status: u16,
+    priv bytes: u64,
+    priv duration_ns: u64,
+    priv request_id: str,
+    priv client_ip: str,
+}
+
+priv fn ops_add_ms(a: u64, b: u64) -> u64 {
+    if a > std.u64.MAX - b { std.u64.MAX } else { a + b }
+}
+
+priv fn valid_request_id(raw: Option<str>) -> Option<str> {
+    match raw {
+        .Some(value) => {
+            if value.len == 0u64 || value.len > 128u64 { return .None }
+            for i in 0..value.len {
+                let b: u8 = value.byte(i)
+                if b < 33u8 || b > 126u8 { return .None }
+            }
+            .Some(value.clone())
+        },
+        .None => .None,
+    }
+}
+
+priv fn path_is(rx: [u8], head: http.RequestHead, target: [u8]) -> bool {
+    let path: [u8] = http.path_bytes(rx, head)
+    std.bytes.eq(path, target)
+}
+
+priv fn write_ops_response(
+    mut tx: std.bytes.Bytes,
+    date: [u8],
+    close: bool,
+    head_only: bool,
+    status: u16,
+    move body: str,
+    allow: bool,
+) {
+    let response: http.Response = http.Response.text(status, move body).with_header("Cache-Control", "no-store")
+    let with_allow: http.Response = if allow { response.with_header("Allow", "GET, HEAD") } else { response }
+    let mode: http.BodyMode = if head_only { .HeadOnly } else { .Full }
+    http.write_response(mut tx, move with_allow, date, close, mode)
+}
+
+priv fn log_path(rx: [u8], head: http.RequestHead) -> str {
+    let raw: [u8] = http.path_bytes(rx, head)
+    let n: u64 = if raw.len > MAX_ACCESS_PATH_BYTES { MAX_ACCESS_PATH_BYTES } else { raw.len }
+    std.text.from_utf8_lossy(raw[0..n])
+}
+
+priv fn ops_request_id(runtime: OpsRuntime, req: http.WireRequest, rx: [u8], next_id: u64) -> str {
+    if !runtime.request_id { return "" }
+    let inbound: Option<str> = valid_request_id(http.request_header(req, rx, REQUEST_ID_HEADER))
+    match inbound {
+        .Some(value) => value,
+        .None => "rq-$next_id",
+    }
+}
+
+priv fn emit_access_log(move e: AccessEvent) needs { std.Log } {
+    let AccessEvent { method, path, status, bytes, duration_ns, request_id, client_ip } = move e
+    let method_text: str = method.name()
+    let fields: [std.log.Field; 7] = [
+        std.log.Field.Str("method", method_text),
+        std.log.Field.Str("path", path),
+        std.log.Field.Uint("status", status.to_u64()),
+        std.log.Field.Uint("bytes", bytes),
+        std.log.Field.Uint("duration_ms", duration_ns / 1_000_000u64),
+        std.log.Field.Str("request_id", request_id),
+        std.log.Field.Str("client_ip", client_ip),
+    ]
+    std.Log.log(.Info, "dracula.access", "request", fields)
+}
+
+priv struct OpsHandler<S> {
+    priv app: App<S>,
+    priv runtime: OpsRuntime,
+    priv metrics: MetricsState,
+    priv live_ok: bool,
+    priv ready_ok: bool,
+    priv draining: bool,
+    priv events: Vec<AccessEvent>,
+    priv next_id: u64,
+}
+
+priv fn OpsHandler.new<S: std.Portable>(move app: App<S>, runtime: OpsRuntime, live_ok: bool, ready_ok: bool) -> OpsHandler<S> {
+    OpsHandler {
+        app,
+        runtime,
+        metrics: MetricsState.new(),
+        live_ok,
+        ready_ok,
+        draining: false,
+        events: Vec.new<AccessEvent>(),
+        next_id: 0u64,
+    }
+}
+
+priv fn OpsHandler.set_runtime<S: std.Portable>(mut h: OpsHandler<S>, runtime: OpsRuntime) {
+    h.runtime = runtime
+}
+
+priv fn OpsHandler.set_health<S: std.Portable>(mut h: OpsHandler<S>, live: bool, ready: bool) {
+    h.live_ok = live
+    h.ready_ok = ready
+}
+
+priv fn OpsHandler.set_draining<S: std.Portable>(mut h: OpsHandler<S>) {
+    h.draining = true
+}
+
+priv fn OpsHandler.take_events<S: std.Portable>(mut h: OpsHandler<S>) -> Vec<AccessEvent> {
+    let out: Vec<AccessEvent> = std.mem.replace<Vec<AccessEvent>>(mut h.events, Vec.new<AccessEvent>())
+    out
+}
+
+impl<S: std.Portable> http.Handler for OpsHandler<S> {
+    fn check_head(mut h: Self, _head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool {
+        let _ = h
+        true
+    }
+
+    fn handle(mut h: Self, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let is_get: bool = req.head.method is .Get
+        let is_head: bool = req.head.method is .Head
+        let readable: bool = is_get || is_head
+        if path_is(rx, req.head, b"/healthz") {
+            if !readable {
+                write_ops_response(mut tx, date, close, false, 405u16, "Method Not Allowed\n", true)
+                return
+            }
+            let status: u16 = if h.live_ok { 200u16 } else { 503u16 }
+            let body: str = if h.live_ok { "ok\n" } else { "unhealthy\n" }
+            write_ops_response(mut tx, date, close, is_head, status, body, false)
+            return
+        }
+        if path_is(rx, req.head, b"/readyz") {
+            if !readable {
+                write_ops_response(mut tx, date, close, false, 405u16, "Method Not Allowed\n", true)
+                return
+            }
+            let ok: bool = h.ready_ok && !h.draining
+            let status: u16 = if ok { 200u16 } else { 503u16 }
+            let body: str = if h.draining { "not ready (draining)\n" } else if h.ready_ok { "ok\n" } else { "not ready\n" }
+            write_ops_response(mut tx, date, close, is_head, status, body, false)
+            return
+        }
+        if path_is(rx, req.head, b"/metrics") {
+            if !readable {
+                write_ops_response(mut tx, date, close, false, 405u16, "Method Not Allowed\n", true)
+                return
+            }
+            let body: str = h.metrics.exposition()
+            write_ops_response(mut tx, date, close, is_head, 200u16, move body, false)
+            return
+        }
+
+        let started_ns: u64 = std.perf.now_ns()
+        let method: Method = Method.from_http(req.head.method) ?? Method.Get
+        let path_log: str = log_path(rx, req.head)
+        let runtime: OpsRuntime = h.runtime
+        h.next_id += 1u64
+        let response_id: str = ops_request_id(runtime, req, rx, h.next_id)
+        let log_id: str = response_id.clone()
+        let (client_ip, forwarded_proto, forwarded_host) = resolve_forwarded(req, rx, runtime.trusted_forwarded_hops)
+        let client_log: str = match client_ip {
+            .Some(v) => v.clone(),
+            .None => "",
+        }
+        let info: RequestInfo = RequestInfo {
+            request_id: response_id.clone(),
+            client_ip,
+            forwarded_proto,
+            forwarded_host,
+        }
+        if runtime.metrics { h.metrics.set_in_flight(1u64) }
+        let response: http.Response = respond_with_info(mut h.app, req, rx, move info)
+        if runtime.request_id {
+            response = response.with_header(REQUEST_ID_HEADER, response_id)
+        }
+        let status: u16 = response.status
+        let mode: http.BodyMode = if is_head { .HeadOnly } else { .Full }
+        let before_tx: u64 = tx.len()
+        http.write_response(mut tx, move response, date, close, mode)
+        let written: u64 = tx.len() - before_tx
+        let end_ns: u64 = std.perf.now_ns()
+        let duration_ns: u64 = if end_ns >= started_ns { end_ns - started_ns } else { 0u64 }
+        if runtime.metrics {
+            h.metrics.set_in_flight(0u64)
+            h.metrics.record_response(status, duration_ns)
+        }
+        if runtime.access_log {
+            if h.events.len() >= ACCESS_QUEUE_CAP {
+                h.metrics.record_log_drop(1u64)
+            } else {
+                h.events.push(AccessEvent {
+                    method,
+                    path: path_log,
+                    status,
+                    bytes: written,
+                    duration_ns,
+                    request_id: log_id,
+                    client_ip: client_log,
+                })
+            }
+        }
+    }
+}
+
+priv fn prepare_ops_runtime(cfg: Config, ops_cfg: OpsConfig) -> OpsRuntime needs { std.sys.Fs } fails { BuildError } {
+    cfg.validate()?
+    ops_cfg.validate()?
+    match ops_cfg.settings_path {
+        .Some(path) => load_ops_settings(path)?,
+        .None => OpsRuntime.default(),
+    }
+}
+
+priv fn refresh_ops_health<S: std.Portable>(mut h: OpsHandler<S>) needs { HealthCheck } {
+    let live: bool = HealthCheck.check(.Live) is .Healthy
+    let ready: bool = HealthCheck.check(.Ready) is .Healthy
+    h.set_health(live, ready)
+}
+
+priv fn flush_ops_events<S: std.Portable>(mut h: OpsHandler<S>) needs { std.Log } {
+    let events: Vec<AccessEvent> = h.take_events()
+    for e in move events {
+        emit_access_log(move e)
+    }
+}
+
+/// Serves an operations-aware pure `App<S>` with Dracula `Config` and `OpsConfig`. Watches
+/// SIGINT/SIGTERM for graceful drain and SIGHUP to re-read `OpsConfig.settings_path` without
+/// replacing the listener or closing connections. `/healthz`, `/readyz` and `/metrics` are
+/// reserved paths handled outside the app and excluded from request metrics/access logs.
+pub fn serve_ops<S: std.Portable>(move app: App<S>, cfg: Config = Config.default(), ops_cfg: OpsConfig = OpsConfig.default()) -> ()
+    needs {
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Signals,
+        std.sys.Fs,
+        std.Log,
+        HealthCheck,
+    }
+    fails { BuildError, std.sys.IoError } {
+    let runtime: OpsRuntime = match (try prepare_ops_runtime(cfg, ops_cfg)) {
+        .Ok(value) => value,
+        .Err(err) => {
+            App.close(move app)
+            fail err
+        },
+    }
+    let finished: Result<(), BuildError> = try app.finish()
+    match finished {
+        .Ok(_) => (),
+        .Err(err) => {
+            App.close(move app)
+            fail err
+        },
+    }
+    let live0: bool = HealthCheck.check(.Live) is .Healthy
+    let ready0: bool = HealthCheck.check(.Ready) is .Healthy
+    let handler: OpsHandler<S> = OpsHandler.new(move app, runtime, live0, ready0)
+    defer App.close(move handler.app)
+    let listener: std.os.Fd = open_listener(cfg)?
+    defer std.sys.Net.close(move listener) ?? ()
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer signals.close() ?? ()
+    std.sys.Net.set_nonblocking(listener, true)?
+    let lraw: i32 = listener.borrow().raw_fd()
+    let transport: http.SocketTransport = http.SocketTransport { listener: lraw }
+    let reactor: http.Reactor = http.Reactor.open(http_config(cfg), lraw, cfg.max_conns)?
+    defer { http.Reactor.close_sockets(mut reactor, transport) }
+    let sfd: Option<std.os.BorrowedFd> = std.sys.Signals.poll_fd(signals)
+    match sfd {
+        .Some(fd) => http.Reactor.watch_signal_fd(mut reactor, fd)?,
+        .None => (),
+    }
+    let date_cache = http.DateCache.new()
+    let now0 = date_cache.now()
+    let next_health_ms: u64 = ops_add_ms(now0.ms, ops_cfg.health_interval_ms)
+    let draining: bool = false
+    loop {
+        let now = date_cache.now()
+        let remaining: u64 = if next_health_ms > now.ms { next_health_ms - now.ms } else { 1u64 }
+        let cap: u64 = if sfd is .Some(_) { remaining } else if remaining < 25u64 { remaining } else { 25u64 }
+        let wait_ms: u64 = if cap < 1u64 { 1u64 } else { cap }
+        http.Reactor.wait_capped(mut reactor, now.ms, wait_ms)?
+        let turn = date_cache.now()
+        let do_hup: bool = false
+        let do_stop: bool = false
+        loop {
+            let got: Result<Option<std.sys.Signal>, std.sys.IoError> = try std.sys.Signals.try_recv(signals)
+            match move got {
+                .Ok(.Some(sig)) => match sig {
+                    .Hup => do_hup = true,
+                    .Int | .Term => do_stop = true,
+                    _ => (),
+                },
+                .Ok(.None) => break,
+                .Err(err) => fail err.clone(),
+            }
+        }
+        if do_hup && !draining {
+            match ops_cfg.settings_path {
+                .Some(path) => {
+                    let reloaded: Result<OpsRuntime, BuildError> = try load_ops_settings(path)
+                    match reloaded {
+                        .Ok(new_runtime) => {
+                            handler.set_runtime(new_runtime)
+                            handler.metrics.record_reload_success()
+                            std.Log.log(.Info, "dracula.config", "ops settings reloaded")
+                        },
+                        .Err(BuildError.InvalidConfig { message }) => {
+                            handler.metrics.record_reload_failure()
+                            let fields: [std.log.Field; 1] = [std.log.Field.Str("error", message)]
+                            std.Log.log(.Warn, "dracula.config", "ops settings reload rejected", fields)
+                        },
+                        .Err(_) => handler.metrics.record_reload_failure(),
+                    }
+                },
+                .None => (),
+            }
+        }
+        if do_stop && !draining {
+            draining = true
+            handler.set_draining()
+            match sfd {
+                .Some(fd) => http.Reactor.unwatch_signal_fd(mut reactor, fd),
+                .None => (),
+            }
+            http.Reactor.begin_drain_sockets(mut reactor, transport, turn.ms, cfg.drain_ms)
+        }
+        if turn.ms >= next_health_ms {
+            refresh_ops_health<S>(mut handler)
+            next_health_ms = ops_add_ms(turn.ms, ops_cfg.health_interval_ms)
+        }
+        http.Reactor.dispatch_with_sockets(mut reactor, transport, mut handler, turn)?
+        flush_ops_events<S>(mut handler)
+        if draining && http.Reactor.is_drained(reactor) {
+            break
+        }
+        if std.tasks.scope_cancelled() {
+            break
+        }
+    }
+    match sfd {
+        .Some(fd) => http.Reactor.unwatch_signal_fd(mut reactor, fd),
+        .None => (),
+    }
+}
+
+/// Scope-cancelled variant of `serve_ops` for tests and embedding on a caller-owned listener.
+/// Health refresh and runtime policy (settings file read at startup) apply; there is no signal
+/// drain or SIGHUP reload. The caller keeps ownership of `listener`.
+pub fn serve_ops_on<S: std.Portable>(
+    listener: std.os.Fd,
+    move app: App<S>,
+    cfg: Config = Config.default(),
+    ops_cfg: OpsConfig = OpsConfig.default(),
+) -> ()
+    needs {
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Fs,
+        std.Log,
+        HealthCheck,
+    }
+    fails { BuildError, std.sys.IoError } {
+    let runtime: OpsRuntime = match (try prepare_ops_runtime(cfg, ops_cfg)) {
+        .Ok(value) => value,
+        .Err(err) => {
+            App.close(move app)
+            fail err
+        },
+    }
+    let finished: Result<(), BuildError> = try app.finish()
+    match finished {
+        .Ok(_) => (),
+        .Err(err) => {
+            App.close(move app)
+            fail err
+        },
+    }
+    let live0: bool = HealthCheck.check(.Live) is .Healthy
+    let ready0: bool = HealthCheck.check(.Ready) is .Healthy
+    let handler: OpsHandler<S> = OpsHandler.new(move app, runtime, live0, ready0)
+    defer App.close(move handler.app)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let lraw: i32 = listener.borrow().raw_fd()
+    let transport: http.SocketTransport = http.SocketTransport { listener: lraw }
+    let reactor: http.Reactor = http.Reactor.open(http_config(cfg), lraw, cfg.max_conns)?
+    defer { http.Reactor.close_sockets(mut reactor, transport) }
+    let date_cache = http.DateCache.new()
+    let now0 = date_cache.now()
+    let next_health_ms: u64 = ops_add_ms(now0.ms, ops_cfg.health_interval_ms)
+    while !std.tasks.scope_cancelled() {
+        let now = date_cache.now()
+        let remaining: u64 = if next_health_ms > now.ms { next_health_ms - now.ms } else { 1u64 }
+        let cap: u64 = if remaining < 25u64 { remaining } else { 25u64 }
+        let wait_ms: u64 = if cap < 1u64 { 1u64 } else { cap }
+        http.Reactor.wait_capped(mut reactor, now.ms, wait_ms)?
+        let turn = date_cache.now()
+        if turn.ms >= next_health_ms {
+            refresh_ops_health<S>(mut handler)
+            next_health_ms = ops_add_ms(turn.ms, ops_cfg.health_interval_ms)
+        }
+        http.Reactor.dispatch_with_sockets(mut reactor, transport, mut handler, turn)?
+        flush_ops_events<S>(mut handler)
+    }
+}
