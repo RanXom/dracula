@@ -15,6 +15,22 @@ pub struct Ctx<S> {
     priv method_not_allowed: Option<fn(mut Ctx<S>)>,
     pub state: view std.sync.Shared<std.sync.Mutex<S>>,
     pub now_ms: u64,
+    priv request_id: str,
+    priv client_ip: Option<str>,
+    priv forwarded_proto: Option<str>,
+    priv forwarded_host: Option<str>,
+    priv timeout_ms: u64,
+    priv deadline_ms: u64,
+    priv deadline_ns: u64,
+}
+
+/// Internal request metadata supplied by an operations-aware serve layer. Default dispatch
+/// leaves these fields empty and trust disabled.
+priv struct RequestInfo {
+    priv request_id: str = "",
+    priv client_ip: Option<str> = .None,
+    priv forwarded_proto: Option<str> = .None,
+    priv forwarded_host: Option<str> = .None,
 }
 
 /// Sets a `text/plain` response. `body` is moved; use `move owned` for heap strings.
@@ -164,4 +180,41 @@ pub fn Ctx.body_json<S: std.Portable, T: std.Json>(c: Ctx<S>) -> T fails { BadJs
     } catch {
         std.json.Bad { .. } => fail BadJson {},
     }
+}
+
+/// Request ID assigned by `serve_ops`, or `""` when request IDs were not enabled.
+pub fn Ctx.request_id<S: std.Portable>(c: Ctx<S>) -> str {
+    c.request_id.clone()
+}
+
+/// Validated forwarded client address selected under the configured trusted-proxy hops, or
+/// `None` when forwarded headers were not trusted. There is no raw peer address in pure `Ctx`.
+pub fn Ctx.client_ip<S: std.Portable>(c: Ctx<S>) -> Option<str> {
+    c.client_ip.clone()
+}
+
+/// Validated forwarded protocol (`"http"` or `"https"`) under configured forwarded trust.
+pub fn Ctx.forwarded_proto<S: std.Portable>(c: Ctx<S>) -> Option<str> {
+    c.forwarded_proto.clone()
+}
+
+/// Validated forwarded host under configured forwarded trust.
+pub fn Ctx.forwarded_host<S: std.Portable>(c: Ctx<S>) -> Option<str> {
+    c.forwarded_host.clone()
+}
+
+/// Cooperative per-route timeout budget in milliseconds; `0` means no route timeout.
+pub fn Ctx.timeout_ms<S: std.Portable>(c: Ctx<S>) -> u64 {
+    c.timeout_ms
+}
+
+/// Route deadline in monotonic milliseconds since process start, when a timeout is set.
+pub fn Ctx.deadline_ms<S: std.Portable>(c: Ctx<S>) -> Option<u64> {
+    if c.timeout_ms == 0u64 { .None } else { .Some(c.deadline_ms) }
+}
+
+/// Whether this request has reached its cooperative route timeout deadline.
+pub fn Ctx.timed_out<S: std.Portable>(c: Ctx<S>) -> bool {
+    if c.timeout_ms == 0u64 { return false }
+    std.perf.now_ns() >= c.deadline_ns
 }
