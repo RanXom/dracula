@@ -1,6 +1,6 @@
 # Dracula
 
-Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.6.0`.
+Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.7.0`.
 
 It gives small services the ergonomics of route tables, handlers, middleware, JSON helpers, shared state and graceful shutdown while keeping the framework surface small and bounded. Parsing, deadlines, body limits, framing and drain stay in `pkg/http`.
 
@@ -22,6 +22,9 @@ It gives small services the ergonomics of route tables, handlers, middleware, JS
 - Process-supervisor example with pre-bind readiness probes, crash restart with exponential backoff, SIGHUP rolling restart and SIGTERM cleanup.
 - Operations server `serve_ops`/`serve_ops_on`: reserved `/healthz`, `/readyz` and `/metrics`, pluggable `HealthCheck`, bounded structured access logs, request IDs, explicit forwarded-header trust, cooperative per-route timeouts and a validated SIGHUP-reloadable settings file.
 - Metrics hooks and text exposition: `Metrics` service (`Metrics.Memory`/`Metrics.Null`), `MetricsSnapshot`, fixed-bucket latency histogram, worker queue/overload counters and `ObservedExchange`/`MeteredWorkerLane`/`serve_workers_observed` wrappers for `http.Exchange`/worker paths.
+- Static file serving through the `StaticFiles` Exchange layer and `static_file` helper: `pkg/http` traversal/symlink checks, ranges, conditional GET, HEAD/308, content sniffing, 16 MiB configurable cap and cache header sanitization.
+- Pure cookie, form and multipart helpers on `Ctx`: `cookie`/`set_cookie`/`clear_cookie`, `form`/`multipart` with bounded field/part/file limits, plus a linear `TempUpload` for explicit disk/temp cleanup and an injectable `CookieSigner` service seam.
+- Conditional and cache helpers: `CacheControl`, `Ctx.set_etag`, `Ctx.set_last_modified`, `Ctx.set_cache_control`, `Ctx.set_cache_policy`, `Ctx.not_modified` and `Ctx.apply_conditional`.
 
 ## Quick start
 
@@ -66,6 +69,8 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 - `examples/shards/shards.blood` - four per-shard `App<ShardState>` instances behind one `SO_REUSEPORT` port.
 - `examples/supervisor/` - supervisor + `SO_REUSEPORT` worker server binaries demonstrating crash restart and rolling replacement.
 - `examples/ops/ops.blood` - pure operations server with file-backed readiness, structured access logs, request IDs, forwarded-header trust reload, `/metrics` and a cooperative timeout route.
+- `examples/static/static.blood` - static file server using the `StaticFiles` Exchange layer with cache headers, ranges and conditional requests.
+- `examples/uploads/uploads.blood` - multipart uploads with bounded parsing, `TempUpload` files and cleanup after each request.
 - `examples/capped/capped.blood` - a one-connection cap used by the overload test.
 
 ### Route groups and named routes
@@ -167,6 +172,48 @@ provide {
 
 See [docs/public-api.md](docs/public-api.md#operations-and-observability-v06) for the full contracts and limits.
 
+### Web platform features
+
+v0.7 adds static files, cookies, forms/multipart, conditional requests and caching helpers while keeping pure `App<S>` handlers free of IO services. TLS and server response compression are intentionally proxy-only (see limits below).
+
+**Static files** need `std.sys.Fs`, so they run on the `http.Exchange` bridge rather than inside pure `App<S>` handlers:
+
+```blood
+let root = std.path.OsPath.from_str("public")
+provide {
+    std.sys.Host,
+    http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None,
+    dracula.StaticFiles(move root, dracula.StaticOptions {
+        cache_control: Option.Some("public, max-age=60"),
+        max_file_bytes: 16_777_216u64,  // default 16 MiB
+        symlinks: dracula.StaticSymlinks.Forbid,
+    }),
+} {
+    dracula.serve_streaming()?
+}
+```
+
+- `StaticFiles` registers `GET /` and `GET /*path` (HEAD fallback and 405 Allow come from `pkg/http`). `StaticOptions` maps `index` (default `index.html`), `cache_control`, `symlinks` (`Forbid` default or `WithinRoot`), `redirect_trailing_slash`, `max_file_bytes` (413 above cap), `nosniff` and `sniff_content_type`.
+- `static_file(root, relative_path, req, options)` wraps `pkg/http`'s `serve_file` for custom Exchange layers and URL prefixes; see `examples/static`.
+- Files serve with ETag/Last-Modified, byte ranges (`206`/`416`), `If-Match`/`If-None-Match`/`If-Modified-Since` (`304`/`412`), HEAD and `Cache-Control`; CR/LF in `cache_control` is dropped by `pkg/http`.
+- Traversal, encoded dots/slashes, NUL/control bytes, bad index names and symlink escapes are rejected (404) after testing against seeded paths. `root` must be a trusted directory tree: `std.sys.Fs` lacks handle-relative `open_at`, so symlink policies cannot defeat concurrent directory swaps by untrusted writers.
+
+**Cookies, forms and multipart** are pure `Ctx` helpers:
+
+- `c.cookie(name) -> Option<str>` reads the first RFC 6265 pair; malformed cookies never trap and return `None`.
+- `c.set_cookie(name, value, CookieOptions { http_only=true, secure=true, same_site=SameSite.Lax, path="/", max_age=None }) -> bool` appends a validated `Set-Cookie` header (multiple calls preserve order). `c.clear_cookie(name, path = "/") -> bool` sets `Max-Age=0`. Names/values/paths are capped (64/4096/512 bytes) and CR/LF/`;`/`SameSite=None` without `Secure` are rejected.
+- `c.form(FormLimits { max_fields=128, max_field_bytes=16384, max_body_bytes=1048576 }) -> FormData fails { FormError }` decodes `application/x-www-form-urlencoded` with first-wins `get`/`get_all`. `c.multipart(MultipartLimits { max_parts=32, max_headers=16, max_header_bytes=4096, max_field_bytes=16384, max_file_bytes=1048576, max_body_bytes=1048576, max_filename_bytes=255 }) -> MultipartForm fails { FormError }` parses strict `multipart/form-data` into fields and in-memory `UploadFile` parts (`field`, `filename`, `content_type`, `bytes`).
+- `FormError` maps malformed syntax/UTF-8 to 400, wrong `Content-Type` to 415 and over-limit bodies/fields/parts to 413. Malformed boundaries, folded headers, duplicate headers, path separators/control bytes in filenames and truncated bodies are rejected; multipart parts never create temp files in the pure path.
+- For disk spooling, `TempUpload.create(dir, name, bytes)` writes a new exclusive file (`O_EXCL`) and returns a linear handle that must be consumed with `TempUpload.cleanup(move handle)`, which closes and removes it; use `defer TempUpload.cleanup(move handle) ?? ()`. `examples/uploads` parses multipart, spools through `TempUpload`, cleans up and returns a summary.
+- Signed/encrypted cookies are not built in because Blood's crypto is pre-alpha and unaudited; an injectable `CookieSigner` service (`sign`/`verify`) marks the seam for effectful layers or a trusted proxy, as in `docs/public-api.md`.
+
+**Conditional requests and caching** for dynamic responses:
+
+- `c.set_etag(tag)`, `c.set_last_modified(ts)`, `c.set_cache_control(value)` and `c.set_cache_policy(CacheControl { ... })` validate and set pending headers; `CacheControl.format()` builds `public`/`private`/`no-store`/`no-cache`/`must-revalidate`/`immutable`/`max-age`/`s-maxage`.
+- `c.not_modified(etag, modified = None) -> bool` evaluates `If-None-Match`/`If-Modified-Since`; `c.apply_conditional(etag, modified = None) -> bool` sets validators and answers `304`/`412` (GET/HEAD rules from `pkg/http`), leaving pending headers intact. Static files keep pkg/http's stronger full precondition/range handling.
+
+**Not shipped in v0.7:** server response compression, built-in cookie crypto, TLS/HTTP2 listeners, and per-route body limits on pure `App<S>`. `pkg/http` provides only client decompression (no tested server compression codec), its TLS/`std.crypto` packages are pre-alpha/unaudited, and pure router routes do not attach `BodyPlan` policies; terminate TLS, HTTP/2 and compression at a reverse proxy and use global `Config.max_body`, or use `pkg/http` directly for Exchange `BodyPlan`/TLS experiments. See [docs/public-api.md](docs/public-api.md#web-platform-features-v07).
+
 ### Effectful handlers
 
 Effectful endpoints keep using `pkg/http`'s service/layer model so handlers can access files, clocks, databases or outbound clients through `needs`. Dracula keeps the pure `App<S>` unchanged and adds a small bridge for serving and testing those `http.App` services:
@@ -193,7 +240,7 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 
 ## Repository layout
 
-- `src/app/`, `src/request/`, `src/effectful/`, `src/streaming/`, `src/workers/` and `src/ops/` - library modules, with sibling tests beside them.
+- `src/app/`, `src/request/`, `src/effectful/`, `src/streaming/`, `src/workers/`, `src/ops/` and `src/static/` - library modules, with sibling tests beside them.
 - `src/tests/app/` and `src/tests/socket/` - cross-cutting, property and socket test suites.
 - `examples/<name>/` - runnable examples and their tests.
 - `bench/fixtures/` - Blood microbenchmarks and server fixtures; `bench/loadgen/` - Go load generator; `bench/*.py` and `bench/*.sh` - runners and report tools.
@@ -221,18 +268,18 @@ blood lint .
 
 Measured on the release host (16 vCPU, shared by server and load generator, 2 s cells, 500 ms warmup):
 
-- Closed-loop keep-alive plain text at concurrency 16: 90,068 goodput/s in the comparison run (87,702 in the suite run), p50 0.144 ms.
-- Raw `pkg/http` Handler baseline: 107,542 goodput/s; `pkg/http` App serving 105,731. Dracula reaches about 83.8% of raw Handler goodput and about 85.2% of `pkg/http` App serving in this run.
+- Closed-loop keep-alive plain text at concurrency 16: 105,554 goodput/s in the comparison run (105,513 in the suite run), p50 0.121 ms.
+- Raw `pkg/http` Handler baseline: 126,540 goodput/s; `pkg/http` App serving 123,034. Dracula reaches about 83.4% of raw Handler goodput and about 85.8% of `pkg/http` App serving in this run.
 - Open-loop offered rates of 20k, 40k, 60k and 75k req/s all delivered with zero errors and zero overload drops.
-- In-memory plain dispatch: 1,487 ns median. Router match: 6.18 ns static, 24.38 ns parameter, 63.12 ns wildcard, 13.15 ns miss.
-- v0.5 pinned-host long-run evidence (not re-run for v0.6): 1,000 idle connections at RSS 2,888 KiB/fds 6 -> 1,006 -> 6; 10-minute soak delivered 13,816,016 of 13,829,663 iterations (99.90%, 13,647 client-side scheduler drops); 120% overload recovered to 101.0% of baseline.
+- In-memory plain dispatch: 1,474 ns median. Router match: 6.13 ns static, 23.68 ns parameter, 62.83 ns wildcard, 12.96 ns miss.
+- v0.5 pinned-host long-run evidence (not re-run for v0.6/v0.7): 1,000 idle connections at RSS 2,888 KiB/fds 6 -> 1,006 -> 6; 10-minute soak delivered 13,816,016 of 13,829,663 iterations (99.90%, 13,647 client-side scheduler drops); 120% overload recovered to 101.0% of baseline.
 
 The 90% raw-goodput and 2 us p50-delta targets were missed; see the release notes and full benchmark report in the project docs for the breakdown and open follow-ups.
 
 ## Known limits
 
 - Handlers are pure function pointers and cannot call Blood services directly. Prepare data in `main` or state, or use `pkg/http` layers for effectful work.
-- v0.6 serves cleartext HTTP/1.1 with one reactor thread per process or shard. TLS, HTTP/2, static files, cookies, per-route body limits and persistent WebSocket sessions remain out of scope.
+- v0.7 serves cleartext HTTP/1.1 with one reactor thread per process or shard. TLS/HTTP/2 termination, server response compression, per-route body limits on pure `App<S>` and persistent WebSocket sessions remain out of scope (see below).
 - Worker routes need the `Exchange` path; pure `App<S>` has no worker offload. pkg/http exposes no response timeout or running-handler cancellation yet.
 - Pure `App<S>` shards have per-shard state and no drain/reload handle; multi-core effectful/streaming serving uses separate processes with `reuseport: true` (POSIX only).
 - One global `max_body` applies on the raw handler path; per-route body limits are not available.
@@ -241,12 +288,15 @@ The 90% raw-goodput and 2 us p50-delta targets were missed; see the release note
 - Route timeouts are cooperative only: dispatch checks the elapsed budget after the handler returns and `Ctx.timed_out()` lets handlers stop early; pkg/http cannot preempt a running handler. Worker response timeout/cancellation is still an upstream gap.
 - Forwarded-header trust is a static trusted-hop count from explicit config, not peer-IP verification; pkg/http exposes no peer address or TLS/scheme data. Parser/body/accept refusals never reach Exchange hooks, so access logs and metrics count only dispatched/exchange-produced responses. Connection count is unset unless supplied with `Metrics.set_connections`.
 - `/metrics` is a small bounded text exposition only; no hosted dashboard or OpenTelemetry SDK ships. `serve_ops` is separate from `serve`/`serve_effectful`/`serve_streaming`; reload applies only `OpsRuntime` settings, not listener/limit/health-interval changes.
+- Static files require the `http.Exchange` bridge (`StaticFiles`/`static_file`) because pure handlers cannot call `std.sys.Fs`; `root` must be trusted and pkg/http's documented TOCTOU caveat for intermediate directory symlink swaps remains until `std.sys.Fs` exposes handle-relative opens.
+- Signed/encrypted cookies have no built-in crypto (`CookieSigner` is an injected seam); TLS/HTTP2 listeners are proxy-only because pkg/http's TLS and Blood crypto are pre-alpha/unaudited; server response compression is not shipped because pkg/http has no tested server codec.
+- Multipart parsing is in-memory under `Config.max_body` plus `MultipartLimits`; the pure parser creates no temp files. `TempUpload` provides explicit linear disk spooling/cleanup when an application needs files, but pkg/http `BodyPlan.Spool` is not yet produced. Per-route body limits remain unavailable on pure `App<S>`; use global `Config.max_body` or `pkg/http` Exchange `RouterBuilder` body plans.
 - `App` is linear. In tests, place `defer App.close(move app)` right after `App.new` so early `?` returns release state.
 
 ## Documentation
 
 - [docs/public-api.md](docs/public-api.md) - routes, handlers, middleware, request/response helpers, config, testing and escape hatches.
-- [CHANGELOG.md](CHANGELOG.md) - `v0.6.0` and earlier release notes, verification and measured results.
+- [CHANGELOG.md](CHANGELOG.md) - `v0.7.0` and earlier release notes, verification and measured results.
 - [AGENTS.md](AGENTS.md) - repository layout, tooling and workflow notes for agents.
 
 ## License
