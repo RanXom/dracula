@@ -35,5 +35,6 @@ The plan, research and decision log live outside this repository in `/home/ranxo
 ## Workflow
 
 - TDD: add a failing test, implement, run focused test, then `blood check .` and `blood test .` before committing.
-- Branches are long-lived per feature, merged with `--no-ff`, never deleted. Origin is the self-hosted cgit server (`git@git.shizain.me:dracula.git`), with GitHub kept as a mirror. Commit timestamps follow the approved schedule; use `dracula-docs` tooling for pacing.
+- Keep one branch per theme and merge it with `--no-ff`. Fold follow-up site polish and fixes into the existing theme branch instead of creating near-duplicate branches; put repository README/CHANGELOG/AGENTS/version bookkeeping on `chore/docs`. Keep distinct theme branches after merge and delete only redundant refs. Origin is the self-hosted cgit server (`git@git.shizain.me:dracula.git`), with GitHub kept as a mirror. Commit timestamps follow the approved schedule; use `dracula-docs` tooling for pacing.
+- Commits and annotated tags are SSH-signed from the repository config (`gpg.format=ssh`, `user.signingkey` points at the SSH public key, `commit.gpgsign=true`, `tag.gpgsign=true`). Keep signing enabled; register the public key as a GitHub signing key so commits show Verified.
 - Long-form design notes stay in `dracula-docs`. Keep repository-facing docs in `README.md`, `CHANGELOG.md`, `docs/public-api.md`, `docs/testing.md`, `docs/migration.md`, `docs/examples.md` and `site/`; code comments explain contracts in one or two sentences.
