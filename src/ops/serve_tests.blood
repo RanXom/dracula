@@ -1,0 +1,131 @@
+namespace dracula
+
+@derive(Copy)
+priv struct OpsTestState {
+    hits: u64,
+}
+
+priv fn ops_root(mut c: Ctx<OpsTestState>) {
+    let n: u64 = std.sync.Shared.with_mutex(c.state, { mut s => {
+        s.hits += 1u64
+        s.hits
+    } })
+    c.text(200u16, "ops $n\n")
+}
+
+priv fn ops_whoami(mut c: Ctx<OpsTestState>) {
+    let rid: str = c.request_id()
+    let ip: str = c.client_ip() ?? "none"
+    let proto: str = c.forwarded_proto() ?? "none"
+    let host: str = c.forwarded_host() ?? "none"
+    c.text(200u16, "rid=$rid ip=$ip proto=$proto host=$host\n")
+}
+
+priv fn ops_timeout_handler(mut c: Ctx<OpsTestState>) {
+    let start: u64 = std.perf.now_ns()
+    while std.perf.now_ns() - start < 15_000_000u64 {
+        // Overruns the 5 ms route timeout.
+    }
+    c.text(200u16, "late\n")
+}
+
+priv fn ops_http_get(port: u16, path: str, headers: str = "") -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), Option.None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let req: str = "GET $path HTTP/1.1\r\nHost: x\r\n${headers}Connection: close\r\n\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str(req))?
+    let buf = std.bytes.Bytes.with_capacity(512u64)
+    loop {
+        let n = std.sys.Net.recv(fd, mut buf)?
+        if n == 0u64 { break }
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+@timeout(ms: 5000)
+test "serve_ops_on exposes health, forwarded context, request IDs, metrics and timeouts" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.MemFs,
+        std.Log.Null,
+        HealthCheck.Default,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        std.sys.Fs.write("/ops.conf", std.bytes.of_str("trusted_forwarded_hops=1\nrequest_id=true\n"))?
+        let listener = http.listen(0u16)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                defer std.tasks.CancelToken.cancel(child_tok)
+                let health: str = ops_http_get(port, "/healthz")?
+                assert health.contains("HTTP/1.1 200 OK") && health.ends_with("ok\n")
+                let ready: str = ops_http_get(port, "/readyz")?
+                assert ready.contains("HTTP/1.1 200 OK") && ready.ends_with("ok\n")
+                let who: str = ops_http_get(port, "/whoami", "X-Request-Id: abc\r\nX-Forwarded-For: 198.51.100.1, 203.0.113.9\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: app.test\r\n")?
+                assert who.contains("X-Request-Id: abc")
+                assert who.ends_with("rid=abc ip=203.0.113.9 proto=https host=app.test\n")
+                let first: str = ops_http_get(port, "/")?
+                assert first.contains("HTTP/1.1 200 OK") && first.ends_with("ops 1\n")
+                assert first.contains("X-Request-Id: rq-")
+                let second: str = ops_http_get(port, "/")?
+                assert second.ends_with("ops 2\n")
+                let late: str = ops_http_get(port, "/slow_timeout")?
+                assert late.contains("HTTP/1.1 504 Gateway Timeout") && late.ends_with("Gateway Timeout\n")
+                let metrics: str = ops_http_get(port, "/metrics")?
+                assert metrics.contains("HTTP/1.1 200 OK")
+                assert metrics.contains("dracula_requests_total 4\n")
+                assert metrics.contains("dracula_responses_total{class=\"2xx\"} 3\n")
+                assert metrics.contains("dracula_responses_total{class=\"5xx\"} 1\n")
+                assert metrics.contains("dracula_requests_in_flight 0\n")
+                assert metrics.contains("dracula_request_duration_ms_bucket{le=\"+Inf\"} 4\n")
+            }
+            let app = App.new(OpsTestState { hits: 0 })
+            app.get("/", ops_root)
+            app.get("/whoami", ops_whoami)
+            app.get("/slow_timeout", ops_timeout_handler)
+            assert app.route_timeout(Method.Get, "/slow_timeout", 5u64)
+            let outcome: str = try {
+                serve_ops_on(listener, move app, Config { max_body: 1024u64 }, OpsConfig { settings_path: Option.Some("/ops.conf") })?
+                "ok"
+            } catch {
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
+                std.sys.IoError { .. } => "io error",
+            }
+            let joined = std.tasks.Task.join<(), std.sys.IoError>(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
+
+@timeout(ms: 5000)
+test "serve_ops_on rejects invalid startup settings before opening the reactor" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.MemFs,
+        std.Log.Null,
+        HealthCheck.Default,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        std.sys.Fs.write("/bad.conf", std.bytes.of_str("unknown_key=true\n"))?
+        let listener = http.listen(0u16)?
+        defer std.sys.Net.close_quiet(move listener)
+        let app = App.new(OpsTestState { hits: 0 })
+        app.get("/", ops_root)
+        let outcome: str = try {
+            serve_ops_on(listener, move app, Config {}, OpsConfig { settings_path: Option.Some("/bad.conf") })?
+            "served"
+        } catch {
+            BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
+            std.sys.IoError { .. } => "io error",
+        }
+        assert outcome == "build error"
+    }
+}

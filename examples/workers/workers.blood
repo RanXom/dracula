@@ -57,7 +57,7 @@ priv layer WorkHandler: http.WorkerHandler needs { WorkStats, std.sys.Clock } {
     }
 }
 
-priv layer WorkExchange: http.Exchange needs { WorkStats } {
+priv layer WorkExchange: http.Exchange needs { WorkStats, dracula.Metrics } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.push_prefix("/api")?
         b.add_with_plan(
@@ -68,6 +68,7 @@ priv layer WorkExchange: http.Exchange needs { WorkStats } {
         )?
         b.add(http.Method.Get, "/inline", 1u32)?
         b.add(http.Method.Get, "/stats", 2u32)?
+        b.add(http.Method.Get, "/metrics", 3u32)?
         let _ = b.pop_prefix()
     }
 
@@ -79,6 +80,7 @@ priv layer WorkExchange: http.Exchange needs { WorkStats } {
                 let c: u64 = WorkStats.completed_count()
                 http.Outcome.Reply(http.Response.text(200u16, "started=$s completed=$c\n"))
             },
+            3u32 => http.Outcome.Reply(http.Response.text(200u16, dracula.Metrics.exposition())),
             _ => http.Outcome.Reply(http.Response.status(404u16)),
         }
     }
@@ -91,11 +93,13 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
         http.Ticker.None,
         http.SseHub.None,
         http.PipeLane.None,
+        std.Log.Null,
+        dracula.Metrics.Memory,
         WorkStatsMem,
         WorkHandler,
         WorkExchange,
     } {
-        dracula.serve_workers(dracula.Config {}, dracula.WorkerConfig {
+        dracula.serve_workers_observed(dracula.Config {}, dracula.WorkerConfig {
             workers: 1u64,
             max_in_flight: 1u64,
             retry_after_secs: Option.Some(3u64),

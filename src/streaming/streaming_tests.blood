@@ -69,7 +69,7 @@ test "call_streaming maps route conflicts to BuildError" {
             ""
         } catch {
             BuildError.RouteConflict { message } => message,
-            _ => "other build error",
+            BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "other build error",
         }
         assert message.contains("duplicate route GET /same")
     }
@@ -95,7 +95,7 @@ test "serve_streaming_on reports route conflicts before serving" {
         } catch {
             BuildError.RouteConflict { message } => message,
             std.sys.IoError { .. } => "io error",
-            _ => "other error",
+            BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "other error",
         }
         assert outcome.contains("duplicate route GET /same")
     }
@@ -123,7 +123,7 @@ test "serve_streaming reports route conflicts before binding" {
         } catch {
             BuildError.RouteConflict { message } => message,
             std.sys.IoError { .. } => "io error",
-            _ => "other error",
+            BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "other error",
         }
         assert outcome.contains("duplicate route GET /same")
     }

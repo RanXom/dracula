@@ -1,0 +1,287 @@
+/// Bounded in-memory metrics and text exposition for operations servers and Exchange wrappers.
+namespace dracula
+
+/// Latency histogram bucket upper bounds in milliseconds; the last bucket is `+Inf`.
+pub const LATENCY_BUCKET_COUNT: u64 = 13u64
+
+priv const LATENCY_BOUNDS_MS: [u64; 12] = [1u64, 5u64, 10u64, 25u64, 50u64, 100u64, 250u64, 500u64, 1_000u64, 2_500u64, 5_000u64, 10_000u64]
+
+/// Copyable point-in-time metrics snapshot. `latency_buckets` is cumulative (Prometheus
+/// histogram order), ending with `+Inf`.
+@derive(Eq)
+pub struct MetricsSnapshot {
+    pub requests: u64 = 0u64,
+    pub status_1xx: u64 = 0u64,
+    pub status_2xx: u64 = 0u64,
+    pub status_3xx: u64 = 0u64,
+    pub status_4xx: u64 = 0u64,
+    pub status_5xx: u64 = 0u64,
+    pub latency_buckets: [u64; 13] = [0u64; 13],
+    pub in_flight: u64 = 0u64,
+    pub worker_queue_depth: u64 = 0u64,
+    pub worker_overload_drops: u64 = 0u64,
+    /// `None` when no transport/connection-count source was attached; pkg/http does not expose
+    /// active Reactor connection counts, so shipped adapters leave this unset.
+    pub connections: Option<u64> = .None,
+    pub log_drops: u64 = 0u64,
+    pub config_reloads: u64 = 0u64,
+    pub config_reload_failures: u64 = 0u64,
+}
+
+priv struct MetricsData {
+    priv requests: u64 = 0u64,
+    priv statuses: [u64; 5] = [0u64; 5],
+    priv buckets: [u64; 13] = [0u64; 13],
+    priv in_flight: u64 = 0u64,
+    priv worker_queue_depth: u64 = 0u64,
+    priv worker_overload_drops: u64 = 0u64,
+    priv connections: Option<u64> = .None,
+    priv log_drops: u64 = 0u64,
+    priv config_reloads: u64 = 0u64,
+    priv config_reload_failures: u64 = 0u64,
+}
+
+/// Single-threaded metrics accumulator used by `serve_ops`' handler.
+pub struct MetricsState {
+    priv data: MetricsData,
+}
+
+pub fn MetricsState.new() -> MetricsState {
+    MetricsState { data: MetricsData {} }
+}
+
+priv fn metrics_bucket_index(duration_ns: u64) -> u64 {
+    let ms: u64 = duration_ns / 1_000_000u64
+    for i in 0..LATENCY_BOUNDS_MS.len() {
+        if ms <= LATENCY_BOUNDS_MS[i] { return i }
+    }
+    LATENCY_BOUNDS_MS.len()
+}
+
+priv fn metrics_record_response(mut d: MetricsData, status: u16, duration_ns: u64) {
+    d.requests += 1u64
+    let code: u64 = status.to_u64() / 100u64
+    let slot: u64 = if code < 1u64 { 0u64 } else if code > 5u64 { 4u64 } else { code - 1u64 }
+    d.statuses[slot] += 1u64
+    let b: u64 = metrics_bucket_index(duration_ns)
+    d.buckets[b] += 1u64
+}
+
+pub fn MetricsState.record_response(mut m: MetricsState, status: u16, duration_ns: u64) {
+    metrics_record_response(mut m.data, status, duration_ns)
+}
+
+pub fn MetricsState.set_in_flight(mut m: MetricsState, n: u64) {
+    m.data.in_flight = n
+}
+
+pub fn MetricsState.record_worker_overload_drop(mut m: MetricsState) {
+    m.data.worker_overload_drops += 1u64
+}
+
+pub fn MetricsState.set_worker_queue_depth(mut m: MetricsState, depth: u64) {
+    m.data.worker_queue_depth = depth
+}
+
+pub fn MetricsState.set_connections(mut m: MetricsState, count: u64) {
+    m.data.connections = .Some(count)
+}
+
+pub fn MetricsState.record_log_drop(mut m: MetricsState, n: u64) {
+    m.data.log_drops += n
+}
+
+pub fn MetricsState.record_reload_success(mut m: MetricsState) {
+    m.data.config_reloads += 1u64
+}
+
+pub fn MetricsState.record_reload_failure(mut m: MetricsState) {
+    m.data.config_reload_failures += 1u64
+}
+
+priv fn metrics_snapshot_from(d: MetricsData) -> MetricsSnapshot {
+    let full: [u64; 13] = [0u64; 13]
+    let running: u64 = 0u64
+    for i in 0..13u64 {
+        running += d.buckets[i]
+        full[i] = running
+    }
+    MetricsSnapshot {
+        requests: d.requests,
+        status_1xx: d.statuses[0],
+        status_2xx: d.statuses[1],
+        status_3xx: d.statuses[2],
+        status_4xx: d.statuses[3],
+        status_5xx: d.statuses[4],
+        latency_buckets: full,
+        in_flight: d.in_flight,
+        worker_queue_depth: d.worker_queue_depth,
+        worker_overload_drops: d.worker_overload_drops,
+        connections: d.connections,
+        log_drops: d.log_drops,
+        config_reloads: d.config_reloads,
+        config_reload_failures: d.config_reload_failures,
+    }
+}
+
+pub fn MetricsState.snapshot(m: MetricsState) -> MetricsSnapshot {
+    metrics_snapshot_from(m.data)
+}
+
+pub fn MetricsState.exposition(m: MetricsState) -> str {
+    metrics_exposition_from(m.data)
+}
+
+priv fn push_metric_header(mut out: str, name: str, kind: str) {
+    out.push("# TYPE $name $kind\n")
+}
+
+priv fn metrics_exposition_from(d: MetricsData) -> str {
+    let snap: MetricsSnapshot = metrics_snapshot_from(d)
+    let out: str = std.text.with_capacity(2_048u64)
+    push_metric_header(mut out, "dracula_requests_total", "counter")
+    out.push("dracula_requests_total ")
+    out.push_u64(snap.requests)
+    out.push("\n")
+    push_metric_header(mut out, "dracula_responses_total", "counter")
+    out.push("dracula_responses_total{class=\"1xx\"} ")
+    out.push_u64(snap.status_1xx)
+    out.push("\n")
+    out.push("dracula_responses_total{class=\"2xx\"} ")
+    out.push_u64(snap.status_2xx)
+    out.push("\n")
+    out.push("dracula_responses_total{class=\"3xx\"} ")
+    out.push_u64(snap.status_3xx)
+    out.push("\n")
+    out.push("dracula_responses_total{class=\"4xx\"} ")
+    out.push_u64(snap.status_4xx)
+    out.push("\n")
+    out.push("dracula_responses_total{class=\"5xx\"} ")
+    out.push_u64(snap.status_5xx)
+    out.push("\n")
+    push_metric_header(mut out, "dracula_request_duration_ms", "histogram")
+    for i in 0..12u64 {
+        out.push("dracula_request_duration_ms_bucket{le=\"")
+        out.push_u64(LATENCY_BOUNDS_MS[i])
+        out.push("\"} ")
+        out.push_u64(snap.latency_buckets[i])
+        out.push("\n")
+    }
+    out.push("dracula_request_duration_ms_bucket{le=\"+Inf\"} ")
+    out.push_u64(snap.latency_buckets[12])
+    out.push("\n")
+    push_metric_header(mut out, "dracula_requests_in_flight", "gauge")
+    out.push("dracula_requests_in_flight ")
+    out.push_u64(snap.in_flight)
+    out.push("\n")
+    push_metric_header(mut out, "dracula_worker_queue_depth", "gauge")
+    out.push("dracula_worker_queue_depth ")
+    out.push_u64(snap.worker_queue_depth)
+    out.push("\n")
+    push_metric_header(mut out, "dracula_worker_overload_drops_total", "counter")
+    out.push("dracula_worker_overload_drops_total ")
+    out.push_u64(snap.worker_overload_drops)
+    out.push("\n")
+    match snap.connections {
+        .Some(n) => {
+            push_metric_header(mut out, "dracula_connections", "gauge")
+            out.push("dracula_connections ")
+            out.push_u64(n)
+            out.push("\n")
+        },
+        .None => (),
+    }
+    push_metric_header(mut out, "dracula_log_records_dropped_total", "counter")
+    out.push("dracula_log_records_dropped_total ")
+    out.push_u64(snap.log_drops)
+    out.push("\n")
+    push_metric_header(mut out, "dracula_config_reloads_total", "counter")
+    out.push("dracula_config_reloads_total ")
+    out.push_u64(snap.config_reloads)
+    out.push("\n")
+    push_metric_header(mut out, "dracula_config_reload_failures_total", "counter")
+    out.push("dracula_config_reload_failures_total ")
+    out.push_u64(snap.config_reload_failures)
+    out.push("\n")
+    out
+}
+
+/// Shareable metrics sink. Adapters either use the internal single-threaded `MetricsState` or
+/// provide a service layer (`Metrics.Memory` / `Metrics.Null`) for Exchange wrappers and tests.
+pub shareable service Metrics {
+    fn record_response(status: u16, duration_ns: u64);
+    fn set_in_flight(n: u64);
+    fn record_worker_overload_drop();
+    fn set_worker_queue_depth(depth: u64);
+    fn set_connections(count: u64);
+    fn record_log_drop(n: u64);
+    fn record_reload_success();
+    fn record_reload_failure();
+    fn snapshot() -> MetricsSnapshot;
+    fn exposition() -> str;
+}
+
+/// Zero-cost metrics sink for callers that want no-op hooks.
+pub layer Metrics.Null: Metrics {
+    fn record_response(_status: u16, _duration_ns: u64) {}
+    fn set_in_flight(_n: u64) {}
+    fn record_worker_overload_drop() {}
+    fn set_worker_queue_depth(_depth: u64) {}
+    fn set_connections(_count: u64) {}
+    fn record_log_drop(_n: u64) {}
+    fn record_reload_success() {}
+    fn record_reload_failure() {}
+    fn snapshot() -> MetricsSnapshot { metrics_snapshot_from(MetricsData {}) }
+    fn exposition() -> str { metrics_exposition_from(MetricsData {}) }
+}
+
+/// Bounded in-memory counters behind a mutex, safe for concurrent worker/exchange layers.
+pub layer Metrics.Memory: Metrics {
+    let data: std.sync.Mutex<MetricsData> = std.sync.Mutex.new(MetricsData {})
+
+    fn record_response(status: u16, duration_ns: u64) {
+        std.sync.Mutex.with<MetricsData, ()>(data, |mut d: MetricsData| -> () {
+            metrics_record_response(mut d, status, duration_ns)
+        })
+    }
+
+    fn set_in_flight(n: u64) {
+        std.sync.Mutex.with<MetricsData, ()>(data, |mut d: MetricsData| -> () { d.in_flight = n })
+    }
+
+    fn record_worker_overload_drop() {
+        std.sync.Mutex.with<MetricsData, ()>(data, |mut d: MetricsData| -> () { d.worker_overload_drops += 1u64 })
+    }
+
+    fn set_worker_queue_depth(depth: u64) {
+        std.sync.Mutex.with<MetricsData, ()>(data, |mut d: MetricsData| -> () { d.worker_queue_depth = depth })
+    }
+
+    fn set_connections(count: u64) {
+        std.sync.Mutex.with<MetricsData, ()>(data, |mut d: MetricsData| -> () { d.connections = .Some(count) })
+    }
+
+    fn record_log_drop(n: u64) {
+        std.sync.Mutex.with<MetricsData, ()>(data, |mut d: MetricsData| -> () { d.log_drops += n })
+    }
+
+    fn record_reload_success() {
+        std.sync.Mutex.with<MetricsData, ()>(data, |mut d: MetricsData| -> () { d.config_reloads += 1u64 })
+    }
+
+    fn record_reload_failure() {
+        std.sync.Mutex.with<MetricsData, ()>(data, |mut d: MetricsData| -> () { d.config_reload_failures += 1u64 })
+    }
+
+    fn snapshot() -> MetricsSnapshot {
+        std.sync.Mutex.with<MetricsData, MetricsSnapshot>(data, |mut d: MetricsData| -> MetricsSnapshot {
+            metrics_snapshot_from(d)
+        })
+    }
+
+    fn exposition() -> str {
+        std.sync.Mutex.with<MetricsData, str>(data, |mut d: MetricsData| -> str {
+            metrics_exposition_from(d)
+        })
+    }
+}

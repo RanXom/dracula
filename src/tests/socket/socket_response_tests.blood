@@ -44,7 +44,7 @@ test "JSON errors, repeated headers and 204 reach the wire" {
                 "ok"
             } catch {
                 std.sys.IoError { .. } => "io error",
-                _ => "build error",
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
             }
             let joined = std.tasks.Task.join(move worker)
             joined?

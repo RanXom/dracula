@@ -1,0 +1,73 @@
+namespace dracula
+
+@derive(Copy)
+priv struct TimeoutState {}
+
+priv fn timeout_fast(mut c: Ctx<TimeoutState>) {
+    c.text(200u16, "fast\n")
+}
+
+priv fn timeout_late(mut c: Ctx<TimeoutState>) {
+    let start: u64 = std.perf.now_ns()
+    while std.perf.now_ns() - start < 15_000_000u64 {
+        // Deliberately overruns the tiny route budget.
+    }
+    c.text(200u16, "late\n")
+}
+
+priv fn timeout_inspect(mut c: Ctx<TimeoutState>) {
+    let budget: u64 = c.timeout_ms()
+    let has_deadline: bool = c.deadline_ms() is .Some(_)
+    let expired: bool = c.timed_out()
+    c.text(200u16, "budget=$budget deadline=$has_deadline expired=$expired\n")
+}
+
+priv fn timeout_coop(mut c: Ctx<TimeoutState>) {
+    while !c.timed_out() {
+        // Cooperative handler: stops itself when the route budget expires.
+    }
+    c.text(200u16, "stopped\n")
+}
+
+test "route timeout returns 504 after a synchronous handler overruns" {
+    let app = App.new(TimeoutState {})
+    defer App.close(move app)
+    app.get("/fast", timeout_fast)
+    app.get("/late", timeout_late)
+    assert app.route_timeout(.Get, "/late", 4u64)
+    assert app.route_timeout(.Get, "/missing", 4u64) == false
+    let fast = app.call(.Get, "/fast")?
+    assert fast.status() == 200u16 && fast.text() == "fast\n"
+    let late = app.call(.Get, "/late")?
+    assert late.status() == 504u16
+    assert late.text() == "Gateway Timeout\n"
+    assert app.route_timeout(.Get, "/late", 0u64)
+    let disabled = app.call(.Get, "/late")?
+    assert disabled.status() == 200u16 && disabled.text() == "late\n"
+}
+
+test "Ctx exposes timeout budget, deadline and cooperative timed_out" {
+    let app = App.new(TimeoutState {})
+    defer App.close(move app)
+    app.get("/inspect", timeout_inspect)
+    assert app.route_timeout(.Get, "/inspect", 100u64)
+    let inspected = app.call(.Get, "/inspect")?
+    assert inspected.status() == 200u16
+    assert inspected.text() == "budget=100 deadline=true expired=false\n"
+    app.get("/coop", timeout_coop)
+    assert app.route_timeout(.Get, "/coop", 8u64)
+    let coop = app.call(.Get, "/coop")?
+    assert coop.status() == 504u16 && coop.text() == "Gateway Timeout\n"
+}
+
+test "route timeout multiplication saturates instead of wrapping" {
+    let app = App.new(TimeoutState {})
+    defer App.close(move app)
+    app.get("/fast", timeout_fast)
+    assert app.route_timeout(.Get, "/fast", std.u64.MAX)
+    let fast = app.call(.Get, "/fast")?
+    assert fast.status() == 200u16 && fast.text() == "fast\n"
+    assert app.route_timeout(.Get, "/fast", std.u64.MAX / 1_000_000u64 + 1u64)
+    let fast2 = app.call(.Get, "/fast")?
+    assert fast2.status() == 200u16 && fast2.text() == "fast\n"
+}

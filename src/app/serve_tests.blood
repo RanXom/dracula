@@ -27,7 +27,7 @@ test "serve_with reports a bind failure and releases the app" {
             "served"
         } catch {
             std.sys.IoError { .. } => "io error",
-            _ => "other error",
+            BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "other error",
         }
         assert outcome == "io error"
     }

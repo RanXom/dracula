@@ -1,6 +1,6 @@
 # Public API
 
-This document defines the shipped v0.1 pure surface, the v0.2 effectful bridge, the v0.3 route composition surface and the v0.4 streaming bridge. Names and signatures match the code at tag `v0.4.0`; compiler-driven spellings are noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.4.
+This document defines the shipped v0.1 pure surface, the v0.2 effectful bridge, the v0.3 route composition surface, the v0.4 streaming bridge, the v0.5 worker/shard/supervisor surface and the v0.6 operations surface. Names and signatures match the code at tag `v0.6.0`; compiler-driven spellings are noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.6.
 
 ## Hello server
 
@@ -39,6 +39,10 @@ The user adds one dependency (`dracula`) and grants whatever its manifest asks f
 | `dracula.ToStatus` | Trait mapping an error value to an HTTP status code. |
 | `dracula.BadJson` | Failure type for `Ctx.body_json<T>()` and `TestResponse.json<T>()`; maps to 422. |
 | `dracula.TestResponse` | Owned response returned by `App.call`; status, headers, bytes, text, JSON decode. |
+| `dracula.OpsConfig` | Startup-only operations settings (`health_interval_ms`, `settings_path`). |
+| `dracula.OpsRuntime` | Reloadable operations policy (`access_log`, `request_id`, `metrics`, `trusted_forwarded_hops`). |
+| `dracula.HealthCheck` | Pluggable liveness/readiness service (`check(HealthKind) -> HealthStatus`); `HealthCheck.Default` is always healthy. |
+| `dracula.Metrics` | Shareable metrics sink service with `Metrics.Memory` and `Metrics.Null` layers; `MetricsSnapshot`/`MetricsState` hold bounded counters and exposition. |
 
 Users do not import `pkg/http` for the common path. The raw response field remains reachable for escape hatches, and that access requires adding `http` directly.
 
@@ -53,6 +57,7 @@ app.use(middleware)                                            // global onion m
 app.use_route(method, pattern, middleware)                     // one route-scoped middleware; route must exist
 app.not_found(handler)                                         // also method_not_allowed, error
 app.route_named(name, method, pattern, handler)                // named route for App.url
+app.route_timeout(method, pattern, timeout_ms)                 // cooperative budget; 0 disables
 app.url(name, params)?                                         // reverse a named route
 app.finish()?                                                  // validate and compile; idempotent before serve
 app.call(method, target, headers = "", body = "")?             // in-memory request, returns TestResponse
@@ -193,6 +198,13 @@ app.error(app_error)
 | `c.pattern()` | `str` | Matched route template, or `""` for unmatched. |
 | `c.path()` | `str` | Raw path, converted to UTF-8 lossily for logs. Do not use it for access decisions. |
 | `c.now_ms` | `u64` | Monotonic milliseconds captured when dispatch starts. Needs no service. Use `std.perf.now_ns()` for a later timestamp inside middleware. |
+| `c.request_id()` | `str` | Request ID assigned/echoed by `serve_ops`; `""` on other servers or when disabled. |
+| `c.client_ip()` | `Option<str>` | Validated forwarded client address under configured hop trust; `None` when untrusted/absent. |
+| `c.forwarded_proto()` | `Option<str>` | Validated `"http"` or `"https"` under configured hop trust. |
+| `c.forwarded_host()` | `Option<str>` | Validated forwarded host under configured hop trust. |
+| `c.timeout_ms()` | `u64` | Cooperative route timeout budget in ms from `App.route_timeout`; `0` means none. |
+| `c.deadline_ms()` | `Option<u64>` | Monotonic milliseconds deadline when a route timeout is set. |
+| `c.timed_out()` | `bool` | Whether the cooperative timeout deadline has passed (`false` without a timeout). |
 | `c.param(name)` | `Option<str>` | Decoded path parameter by name. Malformed escape or invalid UTF-8 gives `None`. |
 | `c.param_u64(name)` | `Option<u64>` | Decimal digits only; overflow or junk gives `None`. |
 | `c.query(name)` | `Option<str>` | First query pair with that name; `%XX` and `+` decode; malformed pair gives `None`. |
@@ -247,6 +259,9 @@ Raw escape hatch: `c.res` is an `http.Response` for users who depend on `http` d
 | Malformed request or ambiguous framing | `400` and connection close, from `pkg/http` |
 | Handler calls `wrap` with mapped failure | Status from `ToStatus`, standard reason phrase |
 | Runtime trap in handler | Process exits 101; run under a supervisor |
+| Cooperative route timeout budget elapsed | `504 Gateway Timeout`, plain text, after handler/chain returns; handlers may stop early via `Ctx.timed_out()` |
+| `/healthz` live check fails; `/readyz` ready check fails or server draining | `503 Service Unavailable` (`unhealthy`, `not ready`, `not ready (draining)`) |
+| Reserved path method other than `GET`/`HEAD` | `405 Method Not Allowed` with `Allow: GET, HEAD` and `Cache-Control: no-store` |
 
 Custom 404/405/error handlers are available on apps and route groups (v0.3). JSON problem envelopes and custom error-body formats remain user code or a future release.
 
@@ -262,12 +277,12 @@ let cfg = dracula.Config {
     write_ms: 30_000,
     drain_ms: 5_000,
     reuseport: false,
-    shards: 1,                   // serve_shards listeners; 0 fails BuildError.InvalidConfig
+    shards: 1,                   // serve_shards listeners; 1..MAX_SHARDS (64), 0 or >64 fails BuildError.InvalidConfig
 }
 dracula.serve_with(app, cfg)?
 ```
 
-Constants: `dracula.LOOPBACK` (`127.0.0.1` as host-order IPv4 `u32`) and `dracula.ANY_ADDR` (`0.0.0.0`). Defaults match `pkg/http` where one exists. `reuseport` maps to `SO_REUSEPORT` listener configuration. `Config.validate(cfg)` rejects `shards == 0` with `BuildError.InvalidConfig { message }`; all Dracula serve entry points call it before binding. `shards` is consumed by `serve_shards`/`serve_shards_until` (and is ignored by the caller-owned `serve_shards_on`). `queue_at_cap` stays out until benchmarks compare close-on-cap with accept pause.
+Constants: `dracula.LOOPBACK` (`127.0.0.1` as host-order IPv4 `u32`), `dracula.ANY_ADDR` (`0.0.0.0`) and `dracula.MAX_SHARDS` (`64`). Defaults match `pkg/http` where one exists. `reuseport` maps to `SO_REUSEPORT` listener configuration. `Config.validate(cfg)` rejects `shards == 0`, `shards > MAX_SHARDS` and `max_conns == 0` with `BuildError.InvalidConfig { message }`; all Dracula serve entry points call it before binding. `shards` is consumed by `serve_shards`/`serve_shards_until` (and is ignored by the caller-owned `serve_shards_on`). `queue_at_cap` stays out until benchmarks compare close-on-cap with accept pause.
 
 Hard limits from `pkg/http` that stay fixed: 8 KiB head, 32 header fields, 4 KiB pooled read buffers, 256 KiB outbound pipeline buffer, 5 s default drain, and 2 s linger. Raising head limits means using `pkg/http` directly.
 
@@ -435,6 +450,40 @@ blood build example.supervisor.main --release -o supervisor
 
 `bench/longrun.py` drives the pinned-host checks with a release `bench.plain` fixture and Go loadgen: 1,000 idle keep-alive connections for RSS/fd measurement, a ten-minute below-capacity soak with per-second RSS/fd samples, and a 120% offered-load open-loop window followed by closed-loop recovery. Server and client are pinned to separate cores with `taskset` when available; raw JSON samples live under `dracula-docs/benchmarks/raw/v0.5.0` and the release report records the measured values and misses. Windows/POSIX host differences and fd limits (`ulimit -n`) are recorded with the run.
 
+## Operations and observability (v0.6)
+
+`serve_ops` adds an operations-aware server loop for pure `App<S>` while leaving pure handlers free of IO services. It reserves `/healthz`, `/readyz` and `/metrics`, evaluates pluggable health checks outside dispatch, assigns/echoes request IDs, resolves explicitly trusted forwarded headers, records bounded metrics and structured access logs, and optionally reloads a small policy file on SIGHUP.
+
+```blood
+provide {
+    std.sys.Host,
+    dracula.HealthCheck.Default,  // or custom layer Health: dracula.HealthCheck needs { std.sys.Fs }
+    std.Log.Null,                 // or a structured std.Log layer; access events use target "dracula.access"
+} {
+    let app = dracula.App.new(State { hits: 0 })
+    app.get("/", home)
+    app.route_timeout(.Get, "/slow", 50)  // cooperative route budget in ms
+    dracula.serve_ops(app, dracula.Config {}, dracula.OpsConfig {
+        health_interval_ms: 250,
+        settings_path: Option.Some("ops.conf"),
+    })?
+}
+```
+
+- `dracula.serve_ops(move app, cfg = Config.default(), ops_cfg = OpsConfig.default()) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Fs, std.Log, HealthCheck } fails { BuildError, std.sys.IoError }` validates `Config` and `OpsConfig`, reads `settings_path` when set (invalid files fail startup before binding), finishes the app, binds `cfg.addr:cfg.port` with `cfg.max_conns`/limits, watches SIGINT/SIGTERM for drain and SIGHUP for settings reload. It opens a `pkg/http` `Reactor` with a non-blocking listener and does not close/replace the listener on SIGHUP; in-flight requests finish while draining. On exit it closes sockets and app state.
+- `dracula.serve_ops_on(listener, move app, cfg = Config.default(), ops_cfg = OpsConfig.default()) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.Log, HealthCheck } fails { BuildError, std.sys.IoError }` serves a caller-owned listener until scope cancellation; it has no signal drain or SIGHUP reload and leaves closing `listener` to the caller (for tests and embedding).
+- Reserved paths are handled before app dispatch and excluded from request metrics and access logs. `GET`/`HEAD` are accepted; other methods answer `405` with `Allow: GET, HEAD`. Every reserved response includes `Cache-Control: no-store` and uses generic bodies: `/healthz` returns `200 ok` or `503 unhealthy`; `/readyz` returns `200 ok`, `503 not ready` or `503 not ready (draining)`; `/metrics` returns `200` with the text exposition below. Health checks run at startup and every `health_interval_ms` (`10..60000`, default `250`) outside request handling; cached flags keep probe latency off backing services. When draining, `/readyz` always returns `503` while `/healthz` reflects the live check.
+- `dracula.OpsConfig { health_interval_ms: u64 = 250, settings_path: Option<str> = Option.None }`; `OpsConfig.default()`/`OpsConfig.validate(cfg)` fail `BuildError.InvalidConfig` when `health_interval_ms` is out of range or `settings_path` is empty, longer than 1024 bytes or contains control bytes. These fields are startup-only.
+- `dracula.OpsRuntime { access_log: bool = true, request_id: bool = true, metrics: bool = true, trusted_forwarded_hops: u64 = 0 }` is the reloadable policy. `OpsRuntime.default()`/`OpsRuntime.validate(rt)` reject `trusted_forwarded_hops > 8`. `parse_ops_settings(text) -> OpsRuntime fails { BuildError }` and `load_ops_settings(path) -> OpsRuntime needs { std.sys.Fs } fails { BuildError }` parse a bounded `key=value` file: at most `MAX_OPS_SETTINGS_BYTES` (4096) bytes and `MAX_OPS_SETTINGS_LINES` (32) lines, `#` comments and blank lines ignored, only the four keys above, duplicate/unknown keys and non-`true`/`false` booleans rejected, hop values decimal `0..8`. On SIGHUP only this runtime policy is reloaded; an invalid file increments `dracula_config_reload_failures_total`, logs a warning and keeps the previous policy. Listener, limits, health interval and settings path require restart.
+- Request IDs: when `runtime.request_id` is true, `serve_ops` accepts an inbound `X-Request-Id` value of 1..128 visible ASCII bytes (0x21..0x7e) or generates `rq-N` (monotonic per server), echoes it as `X-Request-Id` and exposes it via `Ctx.request_id()`; otherwise the header is not echoed and `Ctx.request_id()` is `""`. Generation order is per handled app request.
+- Forwarded trust: `resolve_forwarded(req, rx, trusted_hops)` validates `Forwarded` (RFC 7239-style `for`/`proto`/`host`; duplicate header lines fold comma-separated) and `X-Forwarded-For`/`-Proto`/`-Host` only when `trusted_hops` is `1..8`; `0` ignores every forwarded header. Multi-hop lists choose the `trusted_hops`-th entry from the right (skipping untrusted left entries). Parsing caps combined header text at 2048 bytes and 16 elements, rejects malformed quotes/tokens/non-IP `for` values/ports that are not decimal and invalid protocols; proto accepts only `http`/`https`, host accepts bounded host characters (including bracketed IPv6). Results populate `Ctx.client_ip()`, `Ctx.forwarded_proto()` and `Ctx.forwarded_host()`. `pkg/http` exposes no peer address or TLS scheme, so this is explicit proxy-chain trust, not peer-IP verification; implement network-level restrictions yourself.
+- Access logs: each handled app request queues one structured `std.Log` event (`target = "dracula.access"`, message `"request"`, `.Info`) with 7 fields: `method`, `path` (raw path capped to 200 bytes, UTF-8 lossy), `status`, `bytes` (wire response bytes), `duration_ms`, `request_id`, `client_ip` (`""` without trusted trust). Bodies, query strings and headers such as `Authorization` are never emitted. At most `ACCESS_QUEUE_CAP` (64) events are held per reactor turn and flushed after dispatch; overflow increments `log_drops` (`dracula_log_records_dropped_total`) instead of growing memory. Reserved paths are not logged. `examples/ops` provides a console access-log layer and system tests verify no request body/query/token appears in output.
+- Metrics state and exposition: `MetricsState.new()`, `record_response(status, duration_ns)`, `set_in_flight(n)`, `record_worker_overload_drop()`, `set_worker_queue_depth(depth)`, `set_connections(count)`, `record_log_drop(n)`, `record_reload_success()`/`record_reload_failure()`, `snapshot() -> MetricsSnapshot` and `exposition() -> str` form the single-threaded accumulator used by `serve_ops`. `MetricsSnapshot` fields: `requests`, `status_1xx`..`status_5xx`, `latency_buckets: [u64; 13]` (cumulative bounds 1,5,10,25,50,100,250,500,1000,2500,5000,10000 ms and `+Inf`), `in_flight`, `worker_queue_depth`, `worker_overload_drops`, `connections: Option<u64>`, `log_drops`, `config_reloads`, `config_reload_failures`. Text exposition emits `# TYPE` lines and these metric names: `dracula_requests_total`, `dracula_responses_total{class="1xx".."5xx"}`, `dracula_request_duration_ms_bucket{le="..."}`, `dracula_requests_in_flight`, `dracula_worker_queue_depth`, `dracula_worker_overload_drops_total`, `dracula_connections` (only when set), `dracula_log_records_dropped_total`, `dracula_config_reloads_total`, `dracula_config_reload_failures_total`. Requests that fail parsing, body caps or acceptance before reaching the handler/Exchange hook are not counted; there is no hosted dashboard or OpenTelemetry SDK.
+- `Metrics` is a shareable service with `record_response`, `set_in_flight`, `record_worker_overload_drop`, `set_worker_queue_depth`, `set_connections`, `record_log_drop`, `record_reload_success`, `record_reload_failure`, `snapshot()` and `exposition()`. `Metrics.Memory` guards one `MetricsData` behind `std.sync.Mutex`; `Metrics.Null` is a zero-cost sink. In single-threaded pure `serve_ops`, the in-flight gauge is set to 1 around app dispatch and 0 before returning, so `/metrics` on the same reactor normally reports 0; adapters/sinks can call `set_in_flight` to publish their own count. `connections` stays `.None` in shipped adapters unless a caller supplies `Metrics.set_connections`.
+- Cooperative route timeouts: `App.route_timeout(method, pattern, timeout_ms) -> bool` sets `Route.timeout_ms` on an existing route (full pattern including group prefix; returns `false` when no route matches; `0` disables). At dispatch, the budget starts when `respond` starts; `Ctx.timeout_ms()`, `Ctx.deadline_ms()` (`Option<u64>`) and `Ctx.timed_out()` expose it. After the handler/chain returns, if a positive budget elapsed, dispatch replaces the response with `504 Gateway Timeout` (`Gateway Timeout\n`); a custom 500 error handler runs first only when status remained 500 within budget. Sub-millisecond and overflowing budgets saturate safely. The timeout is cooperative only: pkg/http cannot cancel or preempt a synchronous handler, and a route timeout never applies to reserved paths.
+- Exchange and worker observation layers: `ObservedExchange: http.Exchange needs { http.Exchange, Metrics, std.Log }` wraps `on_send` to record response status/latency metrics and a reduced access event (`request_id` = pkg/http session sequence, `route_id`, `conn_id`, `status`, `duration_ms`; no method/path/bytes). `MeteredWorkerLane: http.WorkerLane needs { http.WorkerLane, Metrics }` forwards lane operations and updates `worker_queue_depth` from `in_flight` and counts `try_submit` overload rejections. `serve_workers_observed(cfg = Config.default(), worker = WorkerConfig.default()) -> ()` wraps `serve_workers` with both layers and requires the caller to provide `Metrics` and `std.Log` plus the usual worker/streaming services. Parser/body/accept refusals that never reach Exchange hooks are not observed.
+- Limits: `serve_ops` health checks run on the reactor task between turns, so custom check layers should stay fast/bounded; forwarded trust is static hop configuration without peer verification; timeout cancellation is cooperative; metrics exposition is fixed-size text. `pkg/http` provides no public active-connection count or running-handler cancellation.
+
 ## Escape hatches and limits
 
 ### Service-backed handlers (database, files, clock, outbound HTTP)
@@ -454,10 +503,11 @@ This boundary is a v0.2 product decision, not an oversight.
 - HTTP/2, TLS 1.3, SSE, WebSockets, request streaming, response streaming, large upload spooling.
 - Typed `@derive(http.Api)` services, OpenAPI, typed clients.
 - Custom sharded `http.Exchange`/`http.App` layouts (services are monomorphic; Dracula's built-in shards cover pure `App<S>` and the supervisor example covers process-per-shard Exchange servers).
-- Per-response worker timeouts or cancellation of running worker handlers (pkg/http has no hook yet); custom `Outcome`/`BodyPlan.Pipe` or BoundServer reload/server-handle workflows.
+- Preemptive handler timeouts, worker response timeouts or cancellation of running worker handlers (pkg/http has no hook yet); Dracula route timeouts are cooperative.
+- Peer addresses, TLS scheme or connection counts from the transport (pkg/http exposes none; forwarded trust is explicit hop config and `Metrics.set_connections` is caller-supplied).
 - Per-route body limits and custom body plans.
 
-Dracula v0.5 covers the pure route table, effectful `http.App` bridge, `http.Exchange` streaming bridge, bounded worker lane wrappers, pure `App<S>` shards and a supervisor example. Live request-body streaming, persistent WebSocket sessions, worker response timeouts/handler cancellation, sharded Exchange helpers and broader protocol features remain follow-ups.
+Dracula v0.6 covers the pure route table, effectful `http.App` bridge, `http.Exchange` streaming bridge, bounded worker lane wrappers, pure `App<S>` shards, a supervisor example and the operations server (`serve_ops`) with health/readiness, metrics, access logs, request IDs, explicit forwarded trust, validated settings reload and cooperative route timeouts. Live request-body streaming, persistent WebSocket sessions, preemptive/worker timeouts, sharded Exchange helpers and broader protocol features remain follow-ups.
 
 ## Naming and style
 

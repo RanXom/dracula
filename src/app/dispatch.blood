@@ -145,10 +145,29 @@ priv fn default_outcome<S: std.Portable>(mut c: Ctx<S>) {
 /// recycled after the handler returns when its capacity stays at or below
 /// 8 KiB.
 pub fn App.respond<S: std.Portable>(mut a: App<S>, wreq: http.WireRequest, rx: [u8]) -> http.Response {
+    respond_with_info(mut a, wreq, rx, RequestInfo {})
+}
+
+priv fn sat_add_u64(a: u64, b: u64) -> u64 {
+    if a > std.u64.MAX - b { std.u64.MAX } else { a + b }
+}
+
+priv fn timeout_ns_from_ms(timeout_ms: u64) -> u64 {
+    if timeout_ms == 0u64 {
+        0u64
+    } else if timeout_ms > std.u64.MAX / 1_000_000u64 {
+        std.u64.MAX
+    } else {
+        timeout_ms * 1_000_000u64
+    }
+}
+
+priv fn respond_with_info<S: std.Portable>(mut a: App<S>, wreq: http.WireRequest, rx: [u8], move info: RequestInfo) -> http.Response {
     let req = prepare_request(mut a, wreq, rx)
     let matched = req.match_status == 200
     let route_id = req.route_id.to_u64()
-    let started_ms = std.perf.now_ns() / 1_000_000
+    let started_ns: u64 = std.perf.now_ns()
+    let started_ms: u64 = started_ns / 1_000_000
     let group_id: Option<u64> = .None
     if matched && route_id < a.routes.len() {
         group_id = a.routes[route_id].group_id
@@ -190,6 +209,11 @@ pub fn App.respond<S: std.Portable>(mut a: App<S>, wreq: http.WireRequest, rx: [
             }
         }
     }
+    let timeout_ms: u64 = if matched && route_id < a.routes.len() { a.routes[route_id].timeout_ms } else { 0u64 }
+    let timeout_ns: u64 = timeout_ns_from_ms(timeout_ms)
+    let deadline_ns: u64 = sat_add_u64(started_ns, timeout_ns)
+    let deadline_ms: u64 = sat_add_u64(started_ms, timeout_ms)
+    let RequestInfo { request_id, client_ip, forwarded_proto, forwarded_host } = move info
     let c = Ctx {
         req,
         res: http.Response.status(500),
@@ -198,13 +222,25 @@ pub fn App.respond<S: std.Portable>(mut a: App<S>, wreq: http.WireRequest, rx: [
         method_not_allowed,
         state: state_view,
         now_ms: started_ms,
+        request_id,
+        client_ip,
+        forwarded_proto,
+        forwarded_host,
+        timeout_ms,
+        deadline_ms,
+        deadline_ns,
     }
     let next: Next<S> = Next { mws: table, count, at: 0, handler }
     next.run(mut c)
-    if c.res.status == 500 {
+    if timeout_ms > 0u64 && std.perf.now_ns() >= c.deadline_ns {
+        c.res = http.Response.text(504u16, "Gateway Timeout\n")
+    } else if c.res.status == 500 {
         match error_handler {
             .Some(error_handler) => error_handler(mut c),
             .None => (),
+        }
+        if timeout_ms > 0u64 && std.perf.now_ns() >= c.deadline_ns {
+            c.res = http.Response.text(504u16, "Gateway Timeout\n")
         }
     }
     let base = c.res

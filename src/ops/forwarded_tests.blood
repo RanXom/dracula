@@ -1,0 +1,115 @@
+namespace dracula
+
+priv fn resolve_raw(raw: str, hops: u64) -> (Option<str>, Option<str>, Option<str>) {
+    let bytes: Vec<u8> = std.bytes.of_str(raw)
+    let scan: u64 = 0
+    match http.next_request(bytes, mut scan, 1_048_576) {
+        .Whole { req } => resolve_forwarded(req, bytes.view_of(), hops),
+        .Refused { .. } => (.None, .None, .None),
+        .More => (.None, .None, .None),
+    }
+}
+
+priv fn get_req(extra_headers: str) -> str {
+    "GET / HTTP/1.1\r\nHost: example.test\r\n${extra_headers}Connection: close\r\n\r\n"
+}
+
+test "forwarded headers are ignored when trust hops is zero" {
+    let (ip, proto, host) = resolve_raw(get_req("X-Forwarded-For: 203.0.113.9\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: proxy.test\r\n"), 0u64)
+    assert ip is .None && proto is .None && host is .None
+}
+
+test "X-Forwarded-For selects the trusted hop from the right" {
+    let raw: str = get_req("X-Forwarded-For: 198.51.100.1, 203.0.113.9\r\n")
+    let (ip, _, _) = resolve_raw(raw, 1u64)
+    assert ip is .Some(v) && v == "203.0.113.9"
+    let (ip2, _, _) = resolve_raw(raw, 2u64)
+    assert ip2 is .Some(v) && v == "198.51.100.1"
+    let (ip3, _, _) = resolve_raw(raw, 3u64)
+    assert ip3 is .None
+}
+
+test "forged left entries are skipped by trusted hop selection and duplicates fold in order" {
+    let raw: str = get_req("X-Forwarded-For: 1.2.3.4, 198.51.100.1, 203.0.113.9\r\n")
+    let (ip, _, _) = resolve_raw(raw, 2u64)
+    assert ip is .Some(v) && v == "198.51.100.1"
+    let dup: str = get_req("X-Forwarded-For: 198.51.100.1\r\nX-Forwarded-For: 203.0.113.9\r\n")
+    let (d1, _, _) = resolve_raw(dup, 1u64)
+    assert d1 is .Some(v) && v == "203.0.113.9"
+    let (d2, _, _) = resolve_raw(dup, 2u64)
+    assert d2 is .Some(v) && v == "198.51.100.1"
+}
+
+test "X-Forwarded-For validates tokens, ports, IPv6 and limits" {
+    let (p1, _, _) = resolve_raw(get_req("X-Forwarded-For: 203.0.113.9:4711\r\n"), 1u64)
+    assert p1 is .Some(v) && v == "203.0.113.9"
+    let (p2, _, _) = resolve_raw(get_req("X-Forwarded-For: [2001:db8::1]:8080\r\n"), 1u64)
+    assert p2 is .Some(v) && v == "2001:db8::1"
+    let (bad, _, _) = resolve_raw(get_req("X-Forwarded-For: unknown\r\n"), 1u64)
+    assert bad is .None
+    let (bad_port, _, _) = resolve_raw(get_req("X-Forwarded-For: 203.0.113.9:99999x\r\n"), 1u64)
+    assert bad_port is .None
+}
+
+test "X-Forwarded-Proto and Host accept only single valid values" {
+    let (_, proto, host) = resolve_raw(get_req("X-Forwarded-Proto: HTTPS\r\nX-Forwarded-Host: app.example.test:8443\r\n"), 1u64)
+    assert proto is .Some(v) && v == "https"
+    assert host is .Some(v) && v == "app.example.test:8443"
+    let (_, bad_proto, bad_host) = resolve_raw(get_req("X-Forwarded-Proto: ftp\r\nX-Forwarded-Host: bad host\r\n"), 1u64)
+    assert bad_proto is .None && bad_host is .None
+    let (_, multi_proto, multi_host) = resolve_raw(get_req("X-Forwarded-Proto: https, http\r\nX-Forwarded-Host: a.test, b.test\r\n"), 1u64)
+    assert multi_proto is .None && multi_host is .None
+    let (_, dup_proto, _) = resolve_raw(get_req("X-Forwarded-Proto: https\r\nX-Forwarded-Proto: http\r\n"), 1u64)
+    assert dup_proto is .None
+}
+
+test "Forwarded elements select trusted hop and parse quoted host and IPv6" {
+    let raw: str = get_req("Forwarded: for=\"[2001:db8::1]:4711\";proto=https;host=\"app.example.test\", for=198.51.100.2\r\n")
+    let (ip1, proto1, host1) = resolve_raw(raw, 1u64)
+    assert ip1 is .Some(v) && v == "198.51.100.2"
+    assert proto1 is .None && host1 is .None
+    let (ip2, proto2, host2) = resolve_raw(raw, 2u64)
+    assert ip2 is .Some(v) && v == "2001:db8::1"
+    assert proto2 is .Some(v) && v == "https"
+    assert host2 is .Some(v) && v == "app.example.test"
+}
+
+test "Forwarded rejects malformed quoting and invalid values without falling back" {
+    let raw: str = get_req("Forwarded: for=198.51.100.1;proto=https\r\nX-Forwarded-For: 203.0.113.9\r\n")
+    let (ip, proto, _) = resolve_raw(raw, 1u64)
+    assert ip is .Some(v) && v == "198.51.100.1"
+    assert proto is .Some(v) && v == "https"
+    let bad: str = get_req("Forwarded: for=not-an-ip;proto=ftp;host=bad host\r\n")
+    let (bip, bproto, bhost) = resolve_raw(bad, 1u64)
+    assert bip is .None && bproto is .None && bhost is .None
+    let unterminated: str = get_req("Forwarded: for=\"198.51.100.1;proto=https\r\n")
+    let (uip, _, _) = resolve_raw(unterminated, 1u64)
+    assert uip is .None
+}
+
+test "forwarded parsing rejects oversized and over-element header values" {
+    let many: str = std.text.with_capacity(256u64)
+    many.push("X-Forwarded-For: ")
+    for i in 0..17u64 {
+        if i > 0u64 { many.push(", ") }
+        many.push("203.0.113.9")
+    }
+    many.push("\r\n")
+    let (ip, _, _) = resolve_raw(get_req(many), 1u64)
+    assert ip is .None
+    let huge: str = std.text.with_capacity(2_100u64)
+    huge.push("X-Forwarded-For: ")
+    huge.push(std.text.repeat("1", 2_049u64))
+    huge.push("\r\n")
+    let (hip, _, _) = resolve_raw(get_req(huge), 1u64)
+    assert hip is .None
+    let huge_fwd: str = std.text.with_capacity(2_100u64)
+    huge_fwd.push("Forwarded: for=198.51.100.1;host=")
+    huge_fwd.push(std.text.repeat("a", 2_049u64))
+    huge_fwd.push("\r\n")
+    let (fip, _, _) = resolve_raw(get_req(huge_fwd), 1u64)
+    assert fip is .None
+    let too_big_hops: str = get_req("X-Forwarded-For: 203.0.113.9\r\n")
+    let (hopip, _, _) = resolve_raw(too_big_hops, MAX_FORWARDED_HOPS + 1u64)
+    assert hopip is .None
+}

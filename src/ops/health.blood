@@ -1,0 +1,22 @@
+/// Pluggable liveness/readiness checks for operations servers.
+namespace dracula
+
+/// Which health probe is being evaluated.
+@derive(Copy, Eq, Show)
+pub enum HealthKind { Live, Ready }
+
+/// Outcome of one health probe. Layers log diagnostics themselves; HTTP responses stay generic
+/// so internal failure details do not leak to probes.
+@derive(Copy, Eq, Show)
+pub enum HealthStatus { Healthy, Unhealthy }
+
+/// Pluggable checks for state and backing services. `serve_ops` evaluates these outside the
+/// request handler on its configured interval and caches the result for `/healthz`/`/readyz`.
+pub shareable service HealthCheck {
+    fn check(kind: HealthKind) -> HealthStatus;
+}
+
+/// Always-healthy checks for apps without external dependencies.
+pub layer HealthCheck.Default: HealthCheck {
+    fn check(_kind: HealthKind) -> HealthStatus { HealthStatus.Healthy }
+}

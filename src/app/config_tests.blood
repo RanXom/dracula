@@ -53,9 +53,30 @@ test "config validation rejects zero shards and accepts one or more" {
         ""
     } catch {
         BuildError.InvalidConfig { message } => message,
-        _ => "other error",
+        BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } => "other error",
     }
     assert message.contains("shards")
+}
+
+test "config validation bounds shards and rejects zero max_conns" {
+    let too_many: str = try {
+        let bad = Config { shards: MAX_SHARDS + 1u64 }
+        bad.validate()?
+        ""
+    } catch {
+        BuildError.InvalidConfig { message } => message,
+        BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } => "other error",
+    }
+    assert too_many.contains("shards")
+    let no_conns: str = try {
+        let bad = Config { max_conns: 0u64 }
+        bad.validate()?
+        ""
+    } catch {
+        BuildError.InvalidConfig { message } => message,
+        BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } => "other error",
+    }
+    assert no_conns.contains("max_conns")
 }
 
 test "every method has its exact wire name" {
