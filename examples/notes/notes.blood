@@ -161,6 +161,13 @@ pub fn build_app() -> dracula.App<NotesState> {
         g.put_named("notes.update", "/{id}", update_note)
         g.delete_named("notes.delete", "/{id}", delete_note)
     }})
+    let _ = app.route_summary(.Get, "/notes", "List notes")
+    let _ = app.route_status(.Post, "/notes", 201u16)
+    let _ = app.route_summary(.Post, "/notes", "Create a note")
+    let _ = app.route_summary(.Get, "/notes/{id}", "Fetch a note")
+    let _ = app.route_summary(.Put, "/notes/{id}", "Update a note")
+    let _ = app.route_summary(.Delete, "/notes/{id}", "Delete a note")
+    let _ = app.route_status(.Delete, "/notes/{id}", 204u16)
     app
 }
 

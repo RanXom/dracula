@@ -21,6 +21,59 @@ pub fn TestResponse.header(r: TestResponse, name: str) -> Option<str> {
     r.res.header(name)
 }
 
+/// All values for `name` in wire order (ASCII case-insensitive), including repeated headers such
+/// as `Set-Cookie`. `Content-Type` checks the body helper's content type.
+pub fn TestResponse.headers(r: TestResponse, name: str) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(2u64)
+    if name.eq_ignore_ascii_case("content-type") {
+        if r.res.content_type.len > 0u64 { out.push(r.res.content_type.clone()) }
+        return out
+    }
+    let lines: str = r.res.headers
+    let at: u64 = 0u64
+    while at < lines.len {
+        let eol: u64 = http.line_end_of(lines, at, lines.len)
+        if eol >= lines.len { break }
+        let colon: u64 = http.token_end(lines, at, eol)
+        if colon > at && colon < eol && lines.byte(colon) == ':' && std.bytes.eq_ignore_ascii_case(lines, at, colon, name) {
+            let value: str = std.text.trim(lines[colon + 1u64..eol])
+            out.push(value)
+        }
+        at = eol + 2u64
+    }
+    out
+}
+
+/// Whether the response status is in the `2xx` range.
+pub fn TestResponse.is_ok(r: TestResponse) -> bool {
+    r.res.status >= 200u16 && r.res.status <= 299u16
+}
+
+/// Asserts the response status equals `want` (requires `std.test.Asserts`, provided by tests).
+pub fn TestResponse.assert_status(r: TestResponse, want: u16) needs { std.test.Asserts } {
+    std.test.assert_eq("status", r.status(), want)
+}
+
+/// Asserts the response body text equals `want`.
+pub fn TestResponse.assert_text(r: TestResponse, want: str) needs { std.test.Asserts } {
+    std.test.assert_eq_str("body", r.text(), want)
+}
+
+/// Asserts the response body text contains `needle`.
+pub fn TestResponse.assert_text_contains(r: TestResponse, needle: str) needs { std.test.Asserts } {
+    std.test.assert_msg(r.text().contains(needle), "body contains '${needle}'")
+}
+
+/// Asserts the first value of header `name` equals `want`.
+pub fn TestResponse.assert_header(r: TestResponse, name: str, want: str) needs { std.test.Asserts } {
+    std.test.assert_eq_str("header ${name}", r.header(name) ?? "<missing>", want)
+}
+
+/// Asserts header `name` is absent from the response.
+pub fn TestResponse.assert_header_absent(r: TestResponse, name: str) needs { std.test.Asserts } {
+    std.test.assert_msg(r.header(name) is .None, "header '${name}' is absent")
+}
+
 /// Returns the response body decoded as UTF-8 with replacement characters for invalid
 /// sequences. Assertions on text use this; exact byte checks use `bytes()`.
 pub fn TestResponse.text(r: TestResponse) -> str {
@@ -46,6 +99,143 @@ pub fn TestResponse.json<T: std.Json>(r: TestResponse) -> T fails { BadJson } {
     } catch {
         std.json.Bad { .. } => fail BadJson {},
     }
+}
+
+/// Fluent in-memory request builder for `App.call_request`. Wraps method/target/headers/body and
+/// merges `.cookie` pairs into one `Cookie` header; invalid names/values mark the request invalid
+/// and produce a `400` response from `App.call_request`.
+pub struct TestRequest {
+    priv method: Method,
+    priv target: str,
+    priv headers: Vec<(str, str)>,
+    priv cookies: Vec<(str, str)>,
+    priv body: Vec<u8>,
+    priv invalid: bool = false,
+}
+
+pub fn TestRequest.new(method: Method, target: str) -> TestRequest {
+    TestRequest { method, target: target.clone(), headers: [], cookies: [], body: [], invalid: false }
+}
+
+pub fn TestRequest.get(target: str) -> TestRequest { TestRequest.new(.Get, target) }
+pub fn TestRequest.post(target: str) -> TestRequest { TestRequest.new(.Post, target) }
+pub fn TestRequest.put(target: str) -> TestRequest { TestRequest.new(.Put, target) }
+pub fn TestRequest.patch(target: str) -> TestRequest { TestRequest.new(.Patch, target) }
+pub fn TestRequest.delete(target: str) -> TestRequest { TestRequest.new(.Delete, target) }
+pub fn TestRequest.head(target: str) -> TestRequest { TestRequest.new(.Head, target) }
+pub fn TestRequest.options(target: str) -> TestRequest { TestRequest.new(.Options, target) }
+
+priv fn tr_replace_header(mut r: TestRequest, name: str, value: str) {
+    let kept: Vec<(str, str)> = Vec.with_capacity(r.headers.len() + 1u64)
+    kept.push((name.clone(), value.clone()))
+    for (k, v) in r.headers {
+        if !k.eq_ignore_ascii_case(name) { kept.push((k.clone(), v.clone())) }
+    }
+    r.headers = kept
+}
+
+/// Appends a validated request header. Invalid names/values mark the request invalid.
+pub fn TestRequest.header(move r: TestRequest, name: str, value: str) -> TestRequest {
+    if r.invalid || !http.is_valid_header(name, value) {
+        r.invalid = true
+        return r
+    }
+    r.headers.push((name.clone(), value.clone()))
+    r
+}
+
+/// Replaces `Authorization` with `Bearer <token>`; invalid or empty tokens mark the request invalid.
+pub fn TestRequest.bearer(move r: TestRequest, token: str) -> TestRequest {
+    if token.len == 0u64 { r.invalid = true; return r }
+    for i in 0..token.len {
+        let b: u8 = token.byte(i)
+        if b <= 0x20u8 || b >= 0x7Fu8 { r.invalid = true; return r }
+    }
+    if !http.is_valid_header("Authorization", "Bearer $token") { r.invalid = true; return r }
+    tr_replace_header(mut r, "Authorization", "Bearer $token")
+    r
+}
+
+/// Adds a cookie pair to the merged `Cookie` request header; invalid names/values mark invalid.
+pub fn TestRequest.cookie(move r: TestRequest, name: str, value: str) -> TestRequest {
+    let checked: Option<str> = http.Cookie.format(name, value, http.CookieOptions {
+        http_only: false,
+        secure: false,
+        same_site: http.SameSite.Lax,
+        path: "/",
+        max_age: Option.None,
+    })
+    if checked is .None { r.invalid = true; return r }
+    r.cookies.push((name.clone(), value.clone()))
+    r
+}
+
+/// Sets the body to the UTF-8 bytes of `text`.
+pub fn TestRequest.body_text(move r: TestRequest, text: str) -> TestRequest {
+    r.body = std.bytes.of_str(text)
+    r
+}
+
+/// Sets the body to a copy of `bytes`.
+pub fn TestRequest.body_bytes(move r: TestRequest, bytes: [u8]) -> TestRequest {
+    let out: Vec<u8> = Vec.with_capacity(bytes.len)
+    let i: u64 = 0u64
+    while i < bytes.len { out.push(bytes[i]); i += 1u64 }
+    r.body = out
+    r
+}
+
+/// Encodes `value` as JSON, sets the body, and replaces `Content-Type: application/json`.
+pub fn TestRequest.json<T: std.Json>(move r: TestRequest, value: T) -> TestRequest {
+    if !http.is_valid_header("Content-Type", "application/json") { r.invalid = true; return r }
+    tr_replace_header(mut r, "Content-Type", "application/json")
+    r.body = std.bytes.of_str(std.json.encode(value))
+    r
+}
+
+/// Sets an `application/x-www-form-urlencoded` body and replaces `Content-Type`.
+pub fn TestRequest.form_text(move r: TestRequest, body: str) -> TestRequest {
+    tr_replace_header(mut r, "Content-Type", "application/x-www-form-urlencoded")
+    r.body = std.bytes.of_str(body)
+    r
+}
+
+/// Sets `Expect: 100-continue`, replacing any prior Expect header.
+pub fn TestRequest.expect_continue(move r: TestRequest) -> TestRequest {
+    tr_replace_header(mut r, "Expect", "100-continue")
+    r
+}
+
+priv fn tr_build_request(move r: TestRequest) -> Option<Vec<u8>> {
+    if r.invalid { return Option.None }
+    let req = http.TestReq.new(r.method.to_http(), r.target)
+    for (name, value) in r.headers {
+        req = http.TestReq.header(move req, name, value)
+    }
+    if r.cookies.len() > 0u64 {
+        let cookie: str = std.text.with_capacity(64u64)
+        let total: u64 = 0u64
+        for i in 0..r.cookies.len() {
+            if i > 0u64 { cookie.push("; ") }
+            cookie.push(r.cookies[i].0.clone())
+            cookie.push("=")
+            cookie.push(r.cookies[i].1.clone())
+            total += r.cookies[i].0.len + r.cookies[i].1.len + 2u64
+            if total > 4_096u64 { return Option.None }
+        }
+        req = http.TestReq.header(move req, "Cookie", cookie)
+    }
+    if r.body.len() > 0u64 {
+        req = http.TestReq.body_bytes(move req, r.body.view_of())
+    }
+    let bytes: Vec<u8> = try {
+        http.TestReq.to_http1_bytes(req)?
+    } catch {
+        http.TestReqError.EmptyTarget | http.TestReqError.BadTargetByte { .. } | http.TestReqError.BadHeader { .. }
+        | http.TestReqError.EmptyHost | http.TestReqError.BadHost | http.TestReqError.EmptySni
+        | http.TestReqError.BadSni => return Option.None,
+    }
+    Option.Some(bytes)
 }
 
 priv fn synthetic_request(method: Method, target: str, headers: str, body: str) -> Option<str> {
@@ -79,13 +269,7 @@ priv fn synthetic_request(method: Method, target: str, headers: str, body: str) 
 /// `headers` uses CRLF-separated lines. A missing trailing CRLF is added.
 /// `body` is attached with `Content-Length` when non-empty. The request is
 /// parsed under a 1 MiB body cap, matching the default `Config.max_body`.
-pub fn App.call<S: std.Portable>(mut a: App<S>, method: Method, target: str, headers: str = "", body: str = "") -> TestResponse fails { BuildError } {
-    a.finish()?
-    let raw: str = match synthetic_request(method, target, headers, body) {
-        .Some(value) => value,
-        .None => return TestResponse { res: http.Response.status(400) },
-    }
-    let bytes = std.bytes.of_str(raw)
+priv fn call_bytes<S: std.Portable>(mut a: App<S>, bytes: Vec<u8>) -> TestResponse {
     let scan: u64 = 0
     let response = match http.next_request(bytes, mut scan, CALL_MAX_BODY) {
         .Whole { req } => a.respond(req, bytes),
@@ -93,4 +277,24 @@ pub fn App.call<S: std.Portable>(mut a: App<S>, method: Method, target: str, hea
         .More => http.Response.status(400),
     }
     TestResponse { res: response }
+}
+
+pub fn App.call<S: std.Portable>(mut a: App<S>, method: Method, target: str, headers: str = "", body: str = "") -> TestResponse fails { BuildError } {
+    a.finish()?
+    let raw: str = match synthetic_request(method, target, headers, body) {
+        .Some(value) => value,
+        .None => return TestResponse { res: http.Response.status(400) },
+    }
+    call_bytes(mut a, std.bytes.of_str(raw))
+}
+
+/// Answers one request built with [[TestRequest]] through the same in-memory seam as [[App.call]].
+/// Invalid targets, headers or cookies produce a plain `400` response; route-build failures still
+/// fail with `BuildError`.
+pub fn App.call_request<S: std.Portable>(mut a: App<S>, move req: TestRequest) -> TestResponse fails { BuildError } {
+    a.finish()?
+    match tr_build_request(move req) {
+        .Some(bytes) => call_bytes(mut a, bytes),
+        .None => TestResponse { res: http.Response.status(400) },
+    }
 }

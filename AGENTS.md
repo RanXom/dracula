@@ -1,7 +1,7 @@
 # Dracula repository guide
 
 Dracula is a small web framework written in Blood (`package.blood` + `.blood` files).
-The plan, research and decision log live outside this repository in `/home/ranxom/dev/Projects/dracula-docs`. Repository-facing documents live in `README.md`, `CHANGELOG.md`, `docs/public-api.md` and `LICENSE`.
+The plan, research and decision log live outside this repository in `/home/ranxom/dev/Projects/dracula-docs`. Repository-facing documents live in `README.md`, `CHANGELOG.md`, `docs/public-api.md`, `docs/testing.md`, `docs/migration.md`, `docs/examples.md` and `LICENSE`.
 
 ## Language and tools
 
@@ -13,6 +13,7 @@ The plan, research and decision log live outside this repository in `/home/ranxo
 ## Layout
 
 - `src/app/` - core app, dispatch, config, errors, next, adapter and serve modules with sibling `*_tests.blood` files.
+- `src/testing.blood` + `src/test_response.blood` - test helpers: `TestRequest`/`App.call_request`, `TestSession`, `socket_exchange*`, `LogCapture.Memory`, and `TestResponse` assertions.
 - `src/request/` - request context, decoding and query helpers with sibling tests.
 - `src/test_response.blood` - in-memory response and `App.call` seam with its test file.
 - `src/effectful/` - effectful bridge helpers (`serve_effectful`, `serve_effectful_on`, `call_effectful`) and tests over `pkg/http` `http.App` services.
@@ -26,10 +27,10 @@ The plan, research and decision log live outside this repository in `/home/ranxo
 - `bench/fixtures/` - Blood microbenchmarks and server fixture binaries (entries `bench.<name>.main` and `dracula.bench.*`).
 - `bench/loadgen/` - Go loadgen module. `bench/*.py` and `bench/*.sh` are the runners and report tools; `bench/longrun.py` runs pinned-host idle, soak and overload checks.
 - `tests/system/run.py` - builds examples and runs real-binary system scenarios.
-- `scripts/check.sh`, `scripts/system.sh`, `scripts/hardening.sh`, `scripts/audit.sh`, `scripts/bench.sh`, `scripts/release_check.sh` - common gates.
+- `scripts/check.sh`, `scripts/system.sh`, `scripts/hardening.sh`, `scripts/audit.sh`, `scripts/bench.sh`, `scripts/release_check.sh` - common gates; `scripts/dev.sh` is an optional file-change polling loop.
 
 ## Workflow
 
 - TDD: add a failing test, implement, run focused test, then `blood check .` and `blood test .` before committing.
 - Branches are long-lived per feature, merged with `--no-ff`, never deleted. Origin is the self-hosted cgit server (`git@git.shizain.me:dracula.git`), with GitHub kept as a mirror. Commit timestamps follow the approved schedule; use `dracula-docs` tooling for pacing.
-- Long-form design notes stay in `dracula-docs`. Keep repository-facing docs in `README.md`, `CHANGELOG.md` and `docs/public-api.md`; code comments explain contracts in one or two sentences.
+- Long-form design notes stay in `dracula-docs`. Keep repository-facing docs in `README.md`, `CHANGELOG.md`, `docs/public-api.md`, `docs/testing.md`, `docs/migration.md` and `docs/examples.md`; code comments explain contracts in one or two sentences.

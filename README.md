@@ -1,6 +1,6 @@
 # Dracula
 
-Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.7.0`.
+Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.8.0`.
 
 It gives small services the ergonomics of route tables, handlers, middleware, JSON helpers, shared state and graceful shutdown while keeping the framework surface small and bounded. Parsing, deadlines, body limits, framing and drain stay in `pkg/http`.
 
@@ -25,6 +25,8 @@ It gives small services the ergonomics of route tables, handlers, middleware, JS
 - Static file serving through the `StaticFiles` Exchange layer and `static_file` helper: `pkg/http` traversal/symlink checks, ranges, conditional GET, HEAD/308, content sniffing, 16 MiB configurable cap and cache header sanitization.
 - Pure cookie, form and multipart helpers on `Ctx`: `cookie`/`set_cookie`/`clear_cookie`, `form`/`multipart` with bounded field/part/file limits, plus a linear `TempUpload` for explicit disk/temp cleanup and an injectable `CookieSigner` service seam.
 - Conditional and cache helpers: `CacheControl`, `Ctx.set_etag`, `Ctx.set_last_modified`, `Ctx.set_cache_control`, `Ctx.set_cache_policy`, `Ctx.not_modified` and `Ctx.apply_conditional`.
+- OpenAPI bridge for pure `App<S>` route tables (`App.route_summary`, `App.route_status`, `App.endpoints`, `App.openapi`) reusing `pkg/http.Endpoint`/`http.openapi`, plus compiler-generated typed contracts/clients (`Service.Http.contract()`, `Service.Http.Client`, `Service.Http.Url`) for `@derive(http.Api)` services.
+- Expanded test helpers: `TestRequest`/`App.call_request`; `TestResponse.headers`, `is_ok` and `assert_*`; linear cookie-preserving `TestSession`; `socket_exchange` raw socket fixtures; `LogCapture.Memory` service mock layer. Migration, testing and example gallery guides in `docs/`.
 
 ## Quick start
 
@@ -214,6 +216,13 @@ provide {
 
 **Not shipped in v0.7:** server response compression, built-in cookie crypto, TLS/HTTP2 listeners, and per-route body limits on pure `App<S>`. `pkg/http` provides only client decompression (no tested server compression codec), its TLS/`std.crypto` packages are pre-alpha/unaudited, and pure router routes do not attach `BodyPlan` policies; terminate TLS, HTTP/2 and compression at a reverse proxy and use global `Config.max_body`, or use `pkg/http` directly for Exchange `BodyPlan`/TLS experiments. See [docs/public-api.md](docs/public-api.md#web-platform-features-v07).
 
+### Contracts, client typing and testing
+
+- Pure route contract: annotate routes with `app.route_summary(method, pattern, summary)` and `app.route_status(method, pattern, status)` (full pattern including group prefix), then call `app.endpoints() -> Vec<http.Endpoint>` or `app.openapi() -> str`. `App.openapi()` delegates to `pkg/http.openapi` over `http.Endpoint` rows, giving the same OpenAPI 3.1 summary document as a hand-written endpoint table; tests compare both (`src/app/openapi_tests.blood`, `examples/notes/notes_tests.blood`). Route compilation is not run by `openapi`; call `finish`/`serve` when validation is needed.
+- Effectful contract and typed client: `@derive(http.Api)` generates `Service.Http.contract() -> http.ApiContract`, `contract.openapi()`, `Service.Http.Client { base }` with typed operations, `Service.Http.Url {}` reverse URL builders, `Service.Http.Route`, `Service.Http.App`/`handle`, and typed error/status mapping. The compiler owns codegen; Dracula documents and tests this path rather than shipping a separate generator. Serve with `serve_effectful`; test clients in memory with `provide { http.Call.Loopback }` (`examples/notes_effect/notes_effect_tests.blood`).
+- In-memory helpers: `TestRequest` (fluent headers, bearer, cookies, JSON, form/body, expect-continue) with `App.call_request`; `TestResponse.headers(name)` for repeated headers; assertion methods `assert_status`, `assert_text`, `assert_text_contains`, `assert_header`, `assert_header_absent` (provided `std.test.Asserts` in tests); linear `TestSession<S>` that replays `Set-Cookie` cookies across requests (64-cookie cap) and clears on empty/`Max-Age=0`; `socket_connect`/`socket_exchange`/`socket_exchange_bytes` raw socket fixtures (1 MiB response cap); `LogCapture.Memory` mock layer implementing `std.Log` + `LogCapture` with bounded `LogRecord` capture (256 records).
+- Guides: [docs/testing.md](docs/testing.md), [docs/migration.md](docs/migration.md) (pure → effectful → direct `pkg/http`, Express/Hono mapping, escape-hatch answers), [docs/examples.md](docs/examples.md) (example gallery), [docs/public-api.md](docs/public-api.md#contracts-and-tooling-v08).
+
 ### Effectful handlers
 
 Effectful endpoints keep using `pkg/http`'s service/layer model so handlers can access files, clocks, databases or outbound clients through `needs`. Dracula keeps the pure `App<S>` unchanged and adds a small bridge for serving and testing those `http.App` services:
@@ -244,8 +253,8 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 - `src/tests/app/` and `src/tests/socket/` - cross-cutting, property and socket test suites.
 - `examples/<name>/` - runnable examples and their tests.
 - `bench/fixtures/` - Blood microbenchmarks and server fixtures; `bench/loadgen/` - Go load generator; `bench/*.py` and `bench/*.sh` - runners and report tools.
-- `scripts/` - check, hardening, system, audit, benchmark and release gates; `tests/system/run.py` - real-binary system suite; `bench/longrun.py` - pinned-host idle/soak/overload checks.
-- `docs/public-api.md`, `CHANGELOG.md`, `LICENSE` - repository-facing docs.
+- `scripts/` - check, hardening, system, audit, benchmark and release gates plus optional `scripts/dev.sh` polling loop; `tests/system/run.py` - real-binary system suite; `bench/longrun.py` - pinned-host idle/soak/overload checks.
+- `docs/public-api.md`, `docs/testing.md`, `docs/migration.md`, `docs/examples.md`, `CHANGELOG.md`, `LICENSE` - repository-facing docs.
 
 ## Verification
 
@@ -268,18 +277,18 @@ blood lint .
 
 Measured on the release host (16 vCPU, shared by server and load generator, 2 s cells, 500 ms warmup):
 
-- Closed-loop keep-alive plain text at concurrency 16: 105,554 goodput/s in the comparison run (105,513 in the suite run), p50 0.121 ms.
-- Raw `pkg/http` Handler baseline: 126,540 goodput/s; `pkg/http` App serving 123,034. Dracula reaches about 83.4% of raw Handler goodput and about 85.8% of `pkg/http` App serving in this run.
+- Closed-loop keep-alive plain text at concurrency 16: 107,103 goodput/s in the comparison run (106,835 in the suite run), p50 0.120 ms.
+- Raw `pkg/http` Handler baseline: 128,088 goodput/s; `pkg/http` App serving 121,886. Dracula reaches about 83.6% of raw Handler goodput and about 87.9% of `pkg/http` App serving in this run.
 - Open-loop offered rates of 20k, 40k, 60k and 75k req/s all delivered with zero errors and zero overload drops.
-- In-memory plain dispatch: 1,474 ns median. Router match: 6.13 ns static, 23.68 ns parameter, 62.83 ns wildcard, 12.96 ns miss.
-- v0.5 pinned-host long-run evidence (not re-run for v0.6/v0.7): 1,000 idle connections at RSS 2,888 KiB/fds 6 -> 1,006 -> 6; 10-minute soak delivered 13,816,016 of 13,829,663 iterations (99.90%, 13,647 client-side scheduler drops); 120% overload recovered to 101.0% of baseline.
+- In-memory plain dispatch: 1,475 ns median. Router match: 6.15 ns static, 23.65 ns parameter, 59.55 ns wildcard, 12.96 ns miss.
+- v0.5 pinned-host long-run evidence (not re-run for v0.6-v0.8): 1,000 idle connections at RSS 2,888 KiB/fds 6 -> 1,006 -> 6; 10-minute soak delivered 13,816,016 of 13,829,663 iterations (99.90%, 13,647 client-side scheduler drops); 120% overload recovered to 101.0% of baseline.
 
 The 90% raw-goodput and 2 us p50-delta targets were missed; see the release notes and full benchmark report in the project docs for the breakdown and open follow-ups.
 
 ## Known limits
 
 - Handlers are pure function pointers and cannot call Blood services directly. Prepare data in `main` or state, or use `pkg/http` layers for effectful work.
-- v0.7 serves cleartext HTTP/1.1 with one reactor thread per process or shard. TLS/HTTP/2 termination, server response compression, per-route body limits on pure `App<S>` and persistent WebSocket sessions remain out of scope (see below).
+- v0.8 serves cleartext HTTP/1.1 with one reactor thread per process or shard. TLS/HTTP/2 termination, server response compression, per-route body limits on pure `App<S>` and persistent WebSocket sessions remain out of scope (see below).
 - Worker routes need the `Exchange` path; pure `App<S>` has no worker offload. pkg/http exposes no response timeout or running-handler cancellation yet.
 - Pure `App<S>` shards have per-shard state and no drain/reload handle; multi-core effectful/streaming serving uses separate processes with `reuseport: true` (POSIX only).
 - One global `max_body` applies on the raw handler path; per-route body limits are not available.
@@ -291,12 +300,16 @@ The 90% raw-goodput and 2 us p50-delta targets were missed; see the release note
 - Static files require the `http.Exchange` bridge (`StaticFiles`/`static_file`) because pure handlers cannot call `std.sys.Fs`; `root` must be trusted and pkg/http's documented TOCTOU caveat for intermediate directory symlink swaps remains until `std.sys.Fs` exposes handle-relative opens.
 - Signed/encrypted cookies have no built-in crypto (`CookieSigner` is an injected seam); TLS/HTTP2 listeners are proxy-only because pkg/http's TLS and Blood crypto are pre-alpha/unaudited; server response compression is not shipped because pkg/http has no tested server codec.
 - Multipart parsing is in-memory under `Config.max_body` plus `MultipartLimits`; the pure parser creates no temp files. `TempUpload` provides explicit linear disk spooling/cleanup when an application needs files, but pkg/http `BodyPlan.Spool` is not yet produced. Per-route body limits remain unavailable on pure `App<S>`; use global `Config.max_body` or `pkg/http` Exchange `RouterBuilder` body plans.
+- Pure-route OpenAPI is summary-level only (method/path/summary/status and pkg/http-derived operationId; no per-route request/response schemas or custom operation IDs); rich typed contracts come from `@derive(http.Api)` services. `App.openapi` does not compile/validate routes. Test assertion helpers need `std.test.Asserts` (auto-provided in tests). `scripts/dev.sh` is an optional mtime polling loop, not a compiler watch server.
 - `App` is linear. In tests, place `defer App.close(move app)` right after `App.new` so early `?` returns release state.
 
 ## Documentation
 
-- [docs/public-api.md](docs/public-api.md) - routes, handlers, middleware, request/response helpers, config, testing and escape hatches.
-- [CHANGELOG.md](CHANGELOG.md) - `v0.7.0` and earlier release notes, verification and measured results.
+- [docs/public-api.md](docs/public-api.md) - routes, handlers, middleware, request/response helpers, config, contracts, testing and escape hatches.
+- [docs/testing.md](docs/testing.md) - in-memory requests/sessions, assertions, socket fixtures, service mocks and contract tests.
+- [docs/migration.md](docs/migration.md) - pure to effectful to direct `pkg/http`, Express/Hono mapping and escape-hatch answers.
+- [docs/examples.md](docs/examples.md) - runnable example gallery and system coverage.
+- [CHANGELOG.md](CHANGELOG.md) - `v0.8.0` and earlier release notes, verification and measured results.
 - [AGENTS.md](AGENTS.md) - repository layout, tooling and workflow notes for agents.
 
 ## License
