@@ -1,0 +1,14 @@
+namespace example.shards
+
+test "shard example isolates state per shard app" {
+    let first = make_app(0u64)
+    defer dracula.App.close(move first)
+    let second = make_app(1u64)
+    defer dracula.App.close(move second)
+    let a1 = first.call(.Get, "/")?
+    assert a1.status() == 200u16 && a1.text() == "shard 0 hits 1\n"
+    let a2 = first.call(.Get, "/")?
+    assert a2.text() == "shard 0 hits 2\n"
+    let b1 = second.call(.Get, "/")?
+    assert b1.text() == "shard 1 hits 1\n"
+}
