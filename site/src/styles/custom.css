@@ -50,6 +50,179 @@ body * {
 	text-decoration-color: currentColor;
 }
 
+/* Page chrome: shared by landing and documentation pages. */
+body {
+	background-image: radial-gradient(
+		ellipse 55% 28rem at 82% -8rem,
+		color-mix(in srgb, var(--d-red) 8%, transparent),
+		transparent 72%
+	);
+	background-repeat: no-repeat;
+}
+
+::selection {
+	background: color-mix(in srgb, var(--d-red) 30%, transparent);
+}
+
+header.header {
+	border-bottom: 1px solid var(--d-border);
+	background: color-mix(in srgb, var(--sl-color-bg) 88%, transparent);
+	backdrop-filter: blur(12px);
+}
+
+.site-title {
+	letter-spacing: -0.025em;
+	color: var(--sl-color-white) !important;
+}
+
+.sidebar-pane {
+	border-inline-end: 1px solid var(--d-border);
+	background: color-mix(in srgb, var(--sl-color-gray-6) 34%, var(--sl-color-bg));
+}
+
+.sidebar-content {
+	gap: 0.7rem;
+}
+
+.sidebar-content a {
+	border-radius: 0.42rem;
+	font-size: var(--sl-text-sm);
+	transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.sidebar-content a:hover {
+	background: color-mix(in srgb, var(--sl-color-gray-5) 28%, transparent);
+}
+
+.sidebar-content summary .large {
+	font-family: var(--sl-font-mono);
+	font-size: 0.68rem;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+	color: var(--sl-color-gray-3);
+}
+
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+	border: 1px solid color-mix(in srgb, var(--d-red) 34%, transparent);
+	background: color-mix(in srgb, var(--d-red) 14%, transparent);
+	color: var(--sl-color-white);
+	font-weight: 600;
+}
+
+.right-sidebar-panel h2 {
+	font-family: var(--sl-font-mono);
+	font-size: 0.68rem;
+	font-weight: 600;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+	color: var(--sl-color-gray-3);
+}
+
+.right-sidebar-panel a {
+	border-inline-start: 1px solid transparent;
+	padding-inline-start: 0.55rem;
+	margin-inline-start: -0.55rem;
+}
+
+.right-sidebar-panel a:hover,
+.right-sidebar-panel a[aria-current='true'] {
+	border-inline-start-color: var(--d-red);
+	color: var(--sl-color-white);
+}
+
+.sl-markdown-content h1,
+.page-title-row h1 {
+	letter-spacing: -0.04em;
+	font-weight: 700;
+}
+
+.sl-markdown-content h2 {
+	letter-spacing: -0.025em;
+	color: var(--sl-color-white);
+}
+
+.sl-markdown-content h3 {
+	letter-spacing: -0.015em;
+}
+
+.sl-markdown-content :not(pre) > code {
+	border: 1px solid var(--d-border);
+	border-radius: 0.35rem;
+	background: color-mix(in srgb, var(--sl-color-gray-6) 82%, transparent);
+	padding: 0.08em 0.34em;
+	font-size: 0.86em;
+}
+
+.sl-markdown-content blockquote {
+	border-inline-start: 2px solid var(--d-red);
+	border-radius: 0 0.5rem 0.5rem 0;
+	background: var(--d-panel);
+	padding: 0.75rem 1rem;
+	color: var(--sl-color-gray-2);
+}
+
+.sl-markdown-content table {
+	border: 1px solid var(--d-border);
+	border-radius: var(--d-radius);
+	border-collapse: separate;
+	border-spacing: 0;
+	overflow: hidden;
+}
+
+.sl-markdown-content th {
+	background: color-mix(in srgb, var(--sl-color-gray-6) 76%, transparent);
+	font-family: var(--sl-font-mono);
+	font-size: 0.72rem;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--sl-color-gray-2);
+}
+
+.sl-markdown-content th,
+.sl-markdown-content td {
+	border-color: var(--d-border) !important;
+}
+
+.sl-markdown-content .expressive-code {
+	--ec-brdRad: 0.7rem;
+	--ec-brdCol: var(--d-border);
+	margin-block: 1.25rem;
+}
+
+.sl-markdown-content .expressive-code .frame {
+	border-radius: 0.7rem;
+}
+
+.sl-markdown-content .sl-link-card,
+.pagination-links a {
+	border: 1px solid var(--d-border);
+	border-radius: var(--d-radius);
+	background: color-mix(in srgb, var(--sl-color-gray-6) 40%, transparent);
+	box-shadow: none;
+	transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.sl-markdown-content .sl-link-card:hover,
+.pagination-links a:hover {
+	border-color: color-mix(in srgb, var(--d-red) 48%, var(--d-border));
+	background: color-mix(in srgb, var(--d-red) 7%, var(--sl-color-bg));
+}
+
+starlight-aside {
+	border: 1px solid var(--d-border);
+	border-inline-start-width: 2px;
+	border-radius: var(--d-radius);
+	background: var(--d-panel);
+}
+
+site-search button[data-open-modal] {
+	border-color: var(--d-border) !important;
+	border-radius: 0.5rem !important;
+	background: color-mix(in srgb, var(--sl-color-gray-6) 48%, transparent) !important;
+}
+
 /* Landing: hero */
 body:has(.hero) {
 	background-image: radial-gradient(
@@ -57,7 +230,6 @@ body:has(.hero) {
 		color-mix(in srgb, var(--d-red) 13%, transparent),
 		transparent 72%
 	);
-	background-repeat: no-repeat;
 }
 
 .hero {
