@@ -1,0 +1,114 @@
+namespace dracula
+
+priv fn ts_1994() -> std.time.Timestamp {
+    std.time.Timestamp { ns: 784_111_777i64 * 1_000_000_000i64 }
+}
+
+priv fn cache_headers(mut c: Ctx<()>) {
+    let a: bool = c.set_etag("W/\"abc\"")
+    let b: bool = c.set_last_modified(ts_1994())
+    let cc = CacheControl { public: true, max_age: Option.Some(60u64), immutable: true }
+    let d: bool = c.set_cache_policy(cc)
+    let bad1: bool = c.set_etag("abc")
+    let bad2: bool = c.set_etag("W/\"bad\r\nX: 1\"")
+    let bad3: bool = c.set_cache_control("public\r\nX: 1")
+    let conflict: bool = c.set_cache_policy(CacheControl { public: true, private: true })
+    let empty: bool = c.set_cache_policy(CacheControl {})
+    c.text(200u16, "$a $b $d $bad1 $bad2 $bad3 $conflict $empty\n")
+}
+
+priv fn cache_conditional(mut c: Ctx<()>) {
+    let etag: Option<str> = Option.Some("W/\"v1\"")
+    let answered: bool = c.apply_conditional(etag, Option.Some(ts_1994()))
+    let _ = c.set_cache_policy(CacheControl { no_cache: true })
+    if !answered { c.text(200u16, "fresh\n") }
+}
+
+priv fn cache_conditional_invalid(mut c: Ctx<()>) {
+    let answered: bool = c.apply_conditional(Option.Some("not-a-tag"), Option.Some(ts_1994()))
+    c.text(200u16, "proceed $answered\n")
+}
+
+priv fn cache_not_modified(mut c: Ctx<()>) {
+    let inm: bool = c.not_modified("W/\"v1\"")
+    let ims: bool = c.not_modified("W/\"v1\"", Option.Some(ts_1994()))
+    c.text(200u16, "$inm $ims\n")
+}
+
+test "CacheControl.format orders directives and rejects conflicts" {
+    let cc = CacheControl {
+        public: true,
+        no_store: true,
+        no_cache: true,
+        must_revalidate: true,
+        immutable: true,
+        max_age: Option.Some(120u64),
+        s_maxage: Option.Some(600u64),
+    }
+    assert cc.format() == "public, no-store, no-cache, must-revalidate, immutable, max-age=120, s-maxage=600"
+    assert CacheControl.default().format() == ""
+    assert CacheControl { public: true, private: true }.format() == ""
+    assert CacheControl { private: true, max_age: Option.Some(0u64) }.format() == "private, max-age=0"
+}
+
+test "Ctx cache validators set safe headers and reject injection" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/headers", cache_headers)
+    let res = app.call(.Get, "/headers")?
+    assert res.text() == "true true true false false false false false\n"
+    assert (res.header("ETag") ?? "") == "W/\"abc\""
+    assert (res.header("Last-Modified") ?? "") == "Sun, 06 Nov 1994 08:49:37 GMT"
+    assert (res.header("Cache-Control") ?? "") == "public, immutable, max-age=60"
+    assert res.header("X-Evil") is .None
+}
+
+test "Ctx.apply_conditional answers 304/412 and preserves pending cache headers" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/cond", cache_conditional)
+    app.post("/cond", cache_conditional)
+    let fresh = app.call(.Get, "/cond")?
+    assert fresh.status() == 200u16 && fresh.text() == "fresh\n"
+    assert (fresh.header("ETag") ?? "") == "W/\"v1\""
+    assert (fresh.header("Last-Modified") ?? "") == "Sun, 06 Nov 1994 08:49:37 GMT"
+    let hit = app.call(.Get, "/cond", "If-None-Match: W/\"v1\"\r\n")?
+    assert hit.status() == 304u16 && hit.text() == ""
+    assert (hit.header("ETag") ?? "") == "W/\"v1\""
+    assert (hit.header("Cache-Control") ?? "") == "no-cache"
+    let ims = app.call(.Get, "/cond", "If-Modified-Since: Sun, 06 Nov 1994 08:49:37 GMT\r\n")?
+    assert ims.status() == 304u16
+    let post = app.call(.Post, "/cond", "If-None-Match: W/\"v1\"\r\n")?
+    assert post.status() == 412u16 && post.text() == ""
+    let failed = app.call(.Get, "/cond", "If-Match: \"other\"\r\n")?
+    assert failed.status() == 412u16 && failed.text() == ""
+}
+
+test "Ctx.apply_conditional leaves invalid etags inactive and supports valid ones only" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/cond", cache_conditional_invalid)
+    let res = app.call(.Get, "/cond", "If-None-Match: *\r\n")?
+    assert res.status() == 200u16 && res.text() == "proceed false\n"
+    assert res.header("ETag") is .None
+    assert res.header("Last-Modified") is .None
+}
+
+test "Ctx.not_modified evaluates If-None-Match and If-Modified-Since for GET and HEAD" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/nm", cache_not_modified)
+    app.post("/nm", cache_not_modified)
+    let plain = app.call(.Get, "/nm")?
+    assert plain.text() == "false false\n"
+    let weak = app.call(.Get, "/nm", "If-None-Match: \"v1\"\r\n")?
+    assert weak.text() == "true true\n"
+    let ims = app.call(.Get, "/nm", "If-Modified-Since: Sun, 06 Nov 1994 08:49:37 GMT\r\n")?
+    assert ims.text() == "false true\n"
+    let stale = app.call(.Get, "/nm", "If-Modified-Since: Sun, 06 Nov 1994 08:49:36 GMT\r\n")?
+    assert stale.text() == "false false\n"
+    let other = app.call(.Get, "/nm", "If-None-Match: \"v2\"\r\n")?
+    assert other.text() == "false false\n"
+    let post = app.call(.Post, "/nm", "If-None-Match: W/\"v1\"\r\n")?
+    assert post.text() == "false false\n"
+}

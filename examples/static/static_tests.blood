@@ -1,0 +1,25 @@
+namespace example.static
+
+test "static example layer serves files with the configured cache policy" {
+    let root = std.path.OsPath.from_str("/www")
+    let options = dracula.StaticOptions { cache_control: Option.Some(CACHE_CONTROL), max_file_bytes: 16u64 }
+    provide { std.sys.MemFs(), dracula.StaticFiles(move root, move options) } {
+        std.sys.Fs.make_dir_all("/www")?
+        std.sys.Fs.write("/www/index.html", std.bytes.of_str("<h1>static</h1>"))?
+        std.sys.Fs.write("/www/app.txt", std.bytes.of_str("0123456789abcdef"))?
+        let index = dracula.call_streaming(http.TestReq.get("/"))?
+        assert index.status == 200u16
+        let has_cc = false
+        for (name, value) in index.headers {
+            if name.eq_ignore_ascii_case("Cache-Control") && value == CACHE_CONTROL { has_cc = true }
+        }
+        assert has_cc
+        let app = dracula.call_streaming(http.TestReq.get("/app.txt"))?
+        assert app.status == 200u16
+        assert std.text.from_utf8_lossy(app.body.view_of()) == "0123456789abcdef"
+        let bad = dracula.call_streaming(http.TestReq.get("/app.txt").header("Range", "bytes=16-20"))?
+        assert bad.status == 416u16
+        let ok = dracula.call_streaming(http.TestReq.get("/app.txt").header("Range", "bytes=0-3"))?
+        assert ok.status == 206u16
+    }
+}

@@ -1,5 +1,34 @@
 # Dracula release notes
 
+## v0.7.0 - 2027-01-06
+
+### What changed
+
+- Added `src/request/cookies.blood`: `SameSite`, `CookieOptions` defaults (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`), name/value/path caps (64/4096/512 bytes), `Ctx.cookie(name)`, `Ctx.set_cookie(name, value, options)` appending validated `Set-Cookie` headers, `Ctx.clear_cookie(name, path)`, and the injected `CookieSigner` service seam (`sign`/`verify`). No built-in crypto: Blood `std.crypto`, BLAKE3 and TLS remain pre-alpha/unaudited.
+- Added `src/request/caching.blood`: `CacheControl` builder (`public`/`private`/`no-store`/`no-cache`/`must-revalidate`/`immutable`/`max-age`/`s-maxage`), `Ctx.set_etag`, `Ctx.set_last_modified`, `Ctx.set_cache_control`, `Ctx.set_cache_policy`, `Ctx.not_modified` and `Ctx.apply_conditional` (304/412 with pending headers preserved, invalid ETags rejected).
+- Added `src/request/form.blood`: bounded `application/x-www-form-urlencoded` (`FormLimits`, `FormData`, `Ctx.form`, `parse_form_body`) and strict in-memory `multipart/form-data` parsing (`MultipartLimits`, `MultipartForm`, `UploadFile`, `Ctx.multipart`, `multipart_boundary`, `parse_multipart_body`, `FormError` with `message`/`ToStatus`). Caps cover fields, parts, headers, header bytes, filenames, per-part bytes and body bytes; malformed boundaries/folded/duplicate headers/filename traversal or header injection fail 400, wrong content type 415 and limits 413. The pure parser creates no temp files.
+- Added `src/request/uploads.blood`: linear `TempUpload.create(dir, name, bytes)` with exclusive create (`ReadWriteCreateNew`), `path`, `len` and consuming `cleanup` (removes file; compiler rejects dropped handles) for explicit disk/temp cleanup.
+- Added `src/static/static.blood`: `StaticOptions` (`index`, `cache_control`, `symlinks`, `redirect_trailing_slash`, `max_file_bytes` default 16 MiB, `nosniff`, `sniff_content_type`), `StaticSymlinks` (`Forbid`/`WithinRoot`), `static_file` helper and the `StaticFiles` `http.Exchange` layer over `pkg/http` static serving. Gives directory indexes/redirects, ETag/Last-Modified, ranges (206/416), conditional GET/HEAD (304/412), 405 Allow, content sniffing and sanitized cache headers; traversal/encoded dot-slash/NUL/bad-index/symlink escapes return 404.
+- Added `examples/static` (StaticFiles server) and `examples/uploads` (multipart parsing + TempUpload spool/cleanup) with tests; extended system harness with `scenario_static` and `scenario_uploads` (including temp-directory emptiness after requests/errors).
+- Documented proxy-only TLS/HTTP2 (pkg/http TLS and Blood crypto pre-alpha/unaudited), deferred server response compression (pkg/http has only client decompression/no tested server codec) and deferred per-route body limits on pure `App<S>` (global `Config.max_body` only; Exchange layers may use pkg/http BodyPlan).
+- Bumped package version to `0.7.0`; updated README, `docs/public-api.md`, `AGENTS.md`; added 26 tests (309 total).
+
+### Verification
+
+- `blood check .`, `blood test .` (**309 tests**: 6 cookie, 5 caching, 7 form/multipart, 2 TempUpload, 4 static, 1 static example, 1 uploads example), `blood lint .` 0 findings, `scripts/audit.sh` clean.
+- `scripts/release_check.sh` green: 32-seed hardening (6 seeded tests), tape fuzz (14,960 and 34,078 cases), Go loadgen tests, Python tooling tests, full real-binary system suite including static and uploads scenarios, 15 microbenchmarks, smoke 79,042 requests/1 s with zero errors (peak RSS 2,348 KiB).
+- Shared-host c=16 comparison: Dracula `105,554` goodput/s vs raw Handler `126,540` (83.4%) and pkg/http App `123,034`; p50 `0.121` ms vs raw `0.097` ms; p99 `0.295` vs `0.249` ms. Suite run: plain-c16 `105,513` req/s (83.5% of raw `126,359`); open-loop 20k/40k/60k/75k all zero errors/overload drops.
+- Microbenchmarks (release, 5 samples): plain dispatch `1,474` ns, JSON `1,483` ns, 404 `1,421` ns; router static `6.13` ns, param `23.68` ns, wildcard `62.83` ns, miss `12.96` ns.
+- Security/limits tests cover static traversal/encoded slash/NUL/bad index/symlink escapes under both policies, file size cap 413, cache header injection, malformed multipart/boundary/folded headers/filename injection, cookie header CRLF/name/value/path injection and malformed-cookie safety, multipart field/header/part/file/body caps, and TempUpload exclusive-create/cleanup.
+
+### Known gaps recorded honestly
+
+- Static files run on the Exchange bridge (`StaticFiles`/`static_file`) because pure handlers cannot call `std.sys.Fs`; `root` must be trusted and pkg/http's documented TOCTOU window for concurrent intermediate-directory symlink swaps remains until `std.sys.Fs` adds handle-relative opens. Static files are buffered with a default 16 MiB cap (413 above it), not streamed.
+- Signed/encrypted cookies have no built-in implementation (crypto/TLS pre-alpha, unaudited); `CookieSigner` is an injected service seam for effectful layers or a proxy. TLS/HTTP2 listeners are proxy-only; server response compression is not negotiated because pkg/http has no tested server codec.
+- Pure multipart uploads stay in memory under `Config.max_body` + `MultipartLimits` and create no temp files; `TempUpload` provides explicit disk spooling with linear cleanup, but pkg/http `BodyPlan.Spool` does not yet produce `CompletedBody.Spooled`.
+- Per-route body limits are not attached to pure `App<S>` routes; `Config.max_body` remains the only pre-body cap (Exchange routes can use pkg/http `RouterBuilder` BodyPlan directly).
+- v0.5 pinned-host long-run checks were not re-run for v0.7; the 90% raw-goodput, 2 us p50-delta, 30-minute soak and 10,000-connection checks remain open.
+
 ## v0.6.0 - 2027-01-05
 
 ### What changed

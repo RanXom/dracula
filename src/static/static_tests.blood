@@ -1,0 +1,186 @@
+namespace dracula
+
+priv fn st_header(res: http.TestRes, name: str) -> str {
+    for (k, v) in res.headers {
+        if k.eq_ignore_ascii_case(name) { return v.clone() }
+    }
+    ""
+}
+
+priv fn st_has_header(res: http.TestRes, name: str) -> bool {
+    for (k, _v) in res.headers {
+        if k.eq_ignore_ascii_case(name) { return true }
+    }
+    false
+}
+
+priv fn st_body(res: http.TestRes) -> str {
+    std.text.from_utf8_lossy(res.body.view_of())
+}
+
+priv fn st_write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+priv fn st_seed(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${root}/sub")?
+    std.sys.Fs.make_dir_all("${root}/empty")?
+    std.sys.Fs.make_dir_all("/outside")?
+    st_write("/secret.txt", "TOP-SECRET")?
+    st_write("/outside/secret.txt", "TOP-SECRET")?
+    st_write("${root}/index.html", "root-index")?
+    st_write("${root}/sub/index.html", "sub-index")?
+    st_write("${root}/hello.txt", "hello world")?
+    st_write("${root}/data.bin", "12345")?
+}
+
+test "StaticFiles serves directories, ranges, conditional GET, HEAD and method errors" {
+    provide { std.sys.MemFs(), StaticFiles(move std.path.OsPath.from_str("/www"), StaticOptions { cache_control: Option.Some("public, max-age=60") }) } {
+        st_seed("/www")?
+        let index = call_streaming(http.TestReq.get("/"))?
+        assert index.status == 200u16 && st_body(index) == "root-index"
+        assert st_header(index, "Content-Type") == "text/html; charset=utf-8"
+        assert st_header(index, "Cache-Control") == "public, max-age=60"
+        assert st_header(index, "X-Content-Type-Options") == "nosniff"
+        assert st_header(index, "ETag").starts_with("W/\"")
+        let sub = call_streaming(http.TestReq.get("/sub/"))?
+        assert sub.status == 200u16 && st_body(sub) == "sub-index"
+        let redirect = call_streaming(http.TestReq.get("/sub"))?
+        assert redirect.status == 308u16 && st_header(redirect, "Location") == "/sub/"
+        let file = call_streaming(http.TestReq.get("/hello.txt"))?
+        assert file.status == 200u16 && st_body(file) == "hello world"
+        assert st_header(file, "Content-Type") == "text/plain; charset=utf-8"
+        assert st_header(file, "Accept-Ranges") == "bytes"
+        let etag: str = st_header(file, "ETag")
+        let modified: str = st_header(file, "Last-Modified")
+        let ranged = call_streaming(http.TestReq.get("/hello.txt").header("Range", "bytes=0-4"))?
+        assert ranged.status == 206u16 && st_body(ranged) == "hello"
+        assert st_header(ranged, "Content-Range") == "bytes 0-4/11"
+        let bad_range = call_streaming(http.TestReq.get("/hello.txt").header("Range", "bytes=50-60"))?
+        assert bad_range.status == 416u16 && st_header(bad_range, "Content-Range") == "bytes */11"
+        let head = call_streaming(http.TestReq.head("/hello.txt"))?
+        assert head.status == 200u16 && head.body.len() == 0u64
+        assert st_header(head, "Content-Length") == "11"
+        let not_modified = call_streaming(http.TestReq.get("/hello.txt").header("If-None-Match", etag))? 
+        assert not_modified.status == 304u16 && not_modified.body.len() == 0u64
+        assert st_header(not_modified, "ETag") == etag
+        let ims = call_streaming(http.TestReq.get("/hello.txt").header("If-Modified-Since", modified))?
+        assert ims.status == 304u16
+        let precondition = call_streaming(http.TestReq.get("/hello.txt").header("If-Match", "\"other\""))?
+        assert precondition.status == 412u16
+        let post = call_streaming(http.TestReq.post("/hello.txt"))?
+        assert post.status == 405u16 && st_header(post, "Allow") == "GET, HEAD"
+        let missing = call_streaming(http.TestReq.get("/missing.txt"))?
+        assert missing.status == 404u16
+        let traversal_paths: [str; 8] = [
+            "/../secret.txt", "/%2e%2e/secret.txt", "/sub/../../secret.txt",
+            "/..%2fsecret.txt", "/hello.txt%00", "/%ZZ", "/hello.txt/", "/empty/",
+        ]
+        for path in traversal_paths {
+            let res = call_streaming(http.TestReq.get(path))?
+            assert res.status == 404u16 || res.status == 400u16
+            assert !st_body(res).contains("TOP-SECRET")
+        }
+    }
+}
+
+test "StaticFiles enforces file size cap and sanitizes cache headers" {
+    provide { std.sys.MemFs(), StaticFiles(move std.path.OsPath.from_str("/www"), StaticOptions { max_file_bytes: 4u64, cache_control: Option.Some("public\r\nX-Evil: 1") }) } {
+        st_seed("/www")?
+        let ok = call_streaming(http.TestReq.get("/hello.txt").header("Range", "bytes=0-3"))?
+        assert ok.status == 206u16 && st_body(ok) == "hell"
+        let big = call_streaming(http.TestReq.get("/hello.txt"))?
+        assert big.status == 413u16
+        let big_head = call_streaming(http.TestReq.head("/hello.txt"))?
+        assert big_head.status == 413u16
+        let clean = call_streaming(http.TestReq.get("/empty/"))?
+        assert clean.status == 404u16
+        // 4-byte files fit the cap; cached headers stay safe when cache_control is invalid.
+        st_write("/www/ok.txt", "1234")?
+        let fit = call_streaming(http.TestReq.get("/ok.txt"))?
+        assert fit.status == 200u16 && st_body(fit) == "1234"
+        assert !st_has_header(fit, "Cache-Control")
+        assert !st_has_header(fit, "X-Evil")
+    }
+}
+
+test "StaticFiles symlink policies block escapes and bad index values" {
+    provide { std.sys.MemFs(), StaticFiles(move std.path.OsPath.from_str("/www"), StaticOptions { index: Option.Some("../secret.txt") }) } {
+        st_seed("/www")?
+        std.sys.Fs.make_dir_all("/www/real")?
+        st_write("/www/real/ok.txt", "ok")?
+        std.sys.Fs.symlink("/outside/secret.txt", "/www/out_file")?
+        std.sys.Fs.symlink("/www/real", "/www/in_dir")?
+        std.sys.Fs.symlink("/outside", "/www/out_dir")?
+        std.sys.Fs.symlink("/www", "/www/self_dir")?
+        let bad_index = call_streaming(http.TestReq.get("/"))?
+        assert bad_index.status == 404u16
+        let out_file = call_streaming(http.TestReq.get("/out_file"))?
+        assert out_file.status == 404u16
+        let in_dir = call_streaming(http.TestReq.get("/in_dir/ok.txt"))?
+        assert in_dir.status == 404u16
+        let out_dir = call_streaming(http.TestReq.get("/out_dir/secret.txt"))?
+        assert out_dir.status == 404u16
+        let nested = call_streaming(http.TestReq.get("/in_dir/../in_dir/ok.txt"))?
+        assert nested.status == 404u16 || nested.status == 400u16
+    }
+    let root_link: std.path.OsPath = std.path.OsPath.from_str("/www_link")
+    provide { std.sys.MemFs(), StaticFiles(move root_link, StaticOptions {}) } {
+        st_seed("/www")?
+        std.sys.Fs.symlink("/www", "/www_link")?
+        let forbid_root = call_streaming(http.TestReq.get("/hello.txt"))?
+        assert forbid_root.status == 404u16
+    }
+    let within_root: std.path.OsPath = std.path.OsPath.from_str("/www")
+    provide { std.sys.MemFs(), StaticFiles(move within_root, StaticOptions { symlinks: StaticSymlinks.WithinRoot }) } {
+        st_seed("/www")?
+        std.sys.Fs.make_dir_all("/www/real")?
+        st_write("/www/real/ok.txt", "ok")?
+        std.sys.Fs.symlink("/outside/secret.txt", "/www/out_file")?
+        std.sys.Fs.symlink("/www/real", "/www/in_dir")?
+        std.sys.Fs.symlink("/outside", "/www/out_dir")?
+        let allowed = call_streaming(http.TestReq.get("/in_dir/ok.txt"))?
+        assert allowed.status == 200u16 && st_body(allowed) == "ok"
+        let escaped = call_streaming(http.TestReq.get("/out_file"))?
+        assert escaped.status == 404u16
+        let escaped_dir = call_streaming(http.TestReq.get("/out_dir/secret.txt"))?
+        assert escaped_dir.status == 404u16
+    }
+}
+
+priv layer AssetMount: http.Exchange needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/assets/*path", 0u32)?
+        b.add(http.Method.Get, "/assets", 1u32)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let raw: [u8] = req.path()
+        let path: str = try {
+            http.text(raw, 0u64, raw.len())?
+        } catch {
+            std.Malformed { .. } => return http.Outcome.Reply(http.Response.status(404u16)),
+        }
+        let relative: str = if path.starts_with("/assets/") {
+            path[7u64..].clone()
+        } else {
+            ""
+        }
+        let options = StaticOptions { cache_control: Option.Some("public, max-age=30") }
+        http.Outcome.Reply(static_file(std.path.OsPath.from_str("/www"), relative, req, options))
+    }
+}
+
+test "static_file serves a custom Exchange mount under a prefix" {
+    provide { std.sys.MemFs(), AssetMount } {
+        st_seed("/www")?
+        let ok = call_streaming(http.TestReq.get("/assets/hello.txt"))?
+        assert ok.status == 200u16 && st_body(ok) == "hello world"
+        assert st_header(ok, "Cache-Control") == "public, max-age=30"
+        let missing = call_streaming(http.TestReq.get("/assets/missing.txt"))?
+        assert missing.status == 404u16
+        let traversal = call_streaming(http.TestReq.get("/assets/../secret.txt"))?
+        assert traversal.status == 404u16 || traversal.status == 400u16
+        assert !st_body(traversal).contains("TOP-SECRET")
+    }
+}
