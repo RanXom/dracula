@@ -49,7 +49,7 @@ jobs:
         with:
           bun-version: 1.5.0
       - name: Fetch locked packages
-        run: blood pkg fetch --frozen
+        run: blood pkg fetch
       - name: Build and check docs site
         working-directory: site
         run: |
