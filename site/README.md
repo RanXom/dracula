@@ -24,11 +24,17 @@ Pages live in `src/content/docs/`:
 - `getting-started.md` - install, first app, next steps.
 - `guides/` - task-oriented guides.
 - `reference/` - API reference and limits.
+- `src/pages/raw/[...slug].md.ts` - raw Markdown endpoint for every documentation
+  page (`/raw/<slug>.md`, frontmatter stripped, title + description header).
+- `src/components/PageTitle.astro` - page-title override with the **Copy
+  Markdown** button and raw-Markdown link shown on every docs page.
+- `src/assets/logo.svg` and `public/favicon.svg` - minimalist eyes-and-fangs
+  Dracula mark (transparent SVG).
 
 `bun run build` also generates `dist/llms.txt` (agent index) and
 `dist/llms-full.txt` (all docs concatenated as Markdown) via
-`scripts/gen-llms.mjs`. `bun run check-links` checks internal links in the built
-HTML.
+`scripts/gen-llms.mjs`, and verifies the raw Markdown endpoints exist.
+`bun run check-links` checks internal links in the built HTML.
 
 ## Deploying with Coolify on aether
 
@@ -43,9 +49,9 @@ Create a Coolify application pointing at the Dracula repository with:
 - Dockerfile path: `Dockerfile` when base directory is `/site`.
 - Exposed port: `80`.
 - Domain: your chosen docs hostname, with DNS pointing at aether.
-- Environment: optional `SITE_URL` build variable (for example
-  `https://docs.example.com`) so canonical/Open Graph URLs use the public
-  origin.
+- Environment: `SITE_URL` build variable (for example
+  `https://dracula-docs.shizain.me`) so canonical/Open Graph URLs and
+  `llms.txt` links use the public origin. Enable its build-time option.
 - Health check: path `/` (the image also has a container health check).
 
 Coolify builds the multi-stage image with `bun install --frozen-lockfile && bun run build` and serves

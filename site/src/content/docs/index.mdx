@@ -1,9 +1,37 @@
 ---
-title: Dracula
+title: Overview
 description: A small, fast Express/Hono-style web framework for Blood, built on pkg/http.
 template: splash
 hero:
-  tagline: A small, fast Express/Hono-style web framework for Blood, built on pkg/http.
+  title: Dracula
+  tagline: A small, fast web framework for Blood — Express-style ergonomics with pkg/http at the core.
+  image:
+    html: |
+      <div class="hero-visual" aria-hidden="true">
+        <div class="hero-panel">
+          <div class="hero-panel-head">
+            <span class="hero-mark"><img src="/favicon.svg" alt="" width="22" height="22"></span>
+            <span class="hero-file">hello.blood</span>
+            <span class="hero-pill">App&lt;State&gt;</span>
+          </div>
+          <pre class="hero-code"><code><span class="tok-k">fn</span> home(mut c: <span class="tok-t">dracula.Ctx</span>&lt;State&gt;) {
+        <span class="tok-k">let</span> n = std.sync.Shared.with_mutex(
+          c.state, { mut s =&gt; { s.hits += 1; s.hits } })
+        c.<span class="tok-f">text</span>(200, <span class="tok-s">"hello $n\n"</span>)
+      }
+
+      <span class="tok-k">pub fn</span> main() <span class="tok-k">fails</span> {
+        std.sys.IoError, dracula.BuildError
+      } {
+        <span class="tok-k">provide</span> { std.sys.Host } {
+          <span class="tok-k">let</span> app = dracula.<span class="tok-t">App</span>.new(State { hits: 0 })
+          app.<span class="tok-f">get</span>(<span class="tok-s">"/"</span>, home)
+          dracula.<span class="tok-f">serve</span>(app)?
+        }
+      }</code></pre>
+          <div class="hero-panel-foot"><span class="hero-pulse"></span> 200 OK · 1.48 µs in-memory dispatch</div>
+        </div>
+      </div>
   actions:
     - text: Get started
       link: /getting-started/
@@ -11,50 +39,95 @@ hero:
     - text: API reference
       link: /reference/api/
       icon: open-book
+      variant: secondary
     - text: GitHub
       link: https://github.com/RanXom/dracula
       icon: external
       variant: minimal
 ---
 
-import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-Dracula gives small Blood services the ergonomics of route tables, handlers,
-onion middleware, JSON helpers, shared state and graceful shutdown — while
-leaving HTTP parsing, framing, deadlines and body limits to `pkg/http`.
+<div class="quickstart">
+	<span class="label">Quick start</span>
+	<code><span class="prompt">$</span>blood build example.hello.main -o hello</code>
+	<a href="/getting-started/">Set up a project →</a>
+</div>
 
-<CardGrid stagger>
-	<Card title="Pure App&lt;S&gt;" icon="pencil">
-		Build routes with plain function pointers. No service wiring required for
-		request parsing, JSON, cookies, forms, caching or in-memory tests.
-	</Card>
-	<Card title="Bounded by design" icon="approve-check">
-		Fixed middleware tables, capped request pools, bounded multipart/forms,
-		bounded SSE queues and explicit body limits. Caps have failure-mode tests.
-	</Card>
-	<Card title="Streaming & workers" icon="rocket">
-		Serve chunked Pull responses, live SSE and WebSocket handoff over
-		`pkg/http` Exchange, offload blocking work to bounded worker lanes, and
-		shard pure apps or supervise processes.
-	</Card>
-	<Card title="Production ready" icon="setting">
-		`serve_ops` adds `/healthz`, `/readyz`, `/metrics`, structured access logs,
-		request IDs, forwarded trust, cooperative timeouts and safe settings reload.
-	</Card>
-	<Card title="Contracts & clients" icon="document">
-		Annotate pure routes for OpenAPI summaries, or use `@derive(http.Api)` for
-		typed contracts, generated clients/URL builders and effectful services.
-	</Card>
-	<Card title="Easy to test" icon="puzzle">
-		`TestRequest`, `TestResponse` assertions, `TestSession` cookie flows, raw
-		socket fixtures, `LogCapture.Memory` and in-memory `pkg/http` loopback.
-	</Card>
-</CardGrid>
+Dracula keeps the request path small: route tables, plain handlers, onion
+middleware, JSON helpers and shared state on top of `pkg/http`'s parser, limits
+and shutdown. It fits services that run comfortably in one process — and gives
+them clear paths to workers, shards and typed contracts when they grow.
 
-## Performance snapshot
+<section class="landing-section">
+	<p class="eyebrow">What you get</p>
+	<h2>Small surface. Bounded behaviour.</h2>
 
-Measured on the release host at v0.8.0 (shared 16-vCPU x86-64 host, 2 s cells,
-500 ms warmup, closed-loop keep-alive concurrency 16):
+	<div class="feature-grid">
+		<article class="feature">
+			<span class="feature-kicker">Pure by default</span>
+			<h3>Routes are functions.</h3>
+			<p>Plain <code>Ctx&lt;S&gt;</code> handlers over one <code>Shared&lt;Mutex&lt;S&gt;&gt;</code>. No service wiring needed for JSON, cookies, forms or in-memory tests.</p>
+		</article>
+		<article class="feature">
+			<span class="feature-kicker">Bounded machinery</span>
+			<h3>Caps have tests.</h3>
+			<p>Fixed middleware tables, capped request pools, bounded multipart and SSE queues, and explicit body limits with failure-mode coverage.</p>
+		</article>
+		<article class="feature">
+			<span class="feature-kicker">pkg/http underneath</span>
+			<h3>Protocol work stays upstream.</h3>
+			<p>Parsing, framing, deadlines and backpressure live in <code>pkg/http</code>. Dracula owns routing, responses and the developer ergonomics around them.</p>
+		</article>
+		<article class="feature">
+			<span class="feature-kicker">Streaming &amp; workers</span>
+			<h3>Scale when needed.</h3>
+			<p>Chunked Pull, live SSE and WebSocket handoff on the Exchange bridge; bounded worker lanes, <code>SO_REUSEPORT</code> shards and a supervisor pattern.</p>
+		</article>
+		<article class="feature">
+			<span class="feature-kicker">Operations</span>
+			<h3>Probes included.</h3>
+			<p><code>serve_ops</code> adds health and readiness, Prometheus-style metrics, structured access logs, request IDs, forwarded trust and safe settings reload.</p>
+		</article>
+		<article class="feature">
+			<span class="feature-kicker">Contracts</span>
+			<h3>Types where they pay off.</h3>
+			<p>Summarize pure routes with OpenAPI, or derive effectful services, contracts and typed clients through <code>@derive(http.Api)</code>.</p>
+		</article>
+	</div>
+</section>
+
+<section class="landing-section">
+	<p class="eyebrow">A complete server</p>
+	<h2>One file to a route table.</h2>
+
+	```blood title="hello.blood"
+	namespace hello
+
+	@derive(Copy)
+	struct State { hits: u64 }
+
+	fn home(mut c: dracula.Ctx<State>) {
+	    let n = std.sync.Shared.with_mutex(c.state, { mut s => {
+	        s.hits += 1
+	        s.hits
+	    } })
+	    c.text(200, "hello $n\n")
+	}
+
+	pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+	    provide { std.sys.Host } {
+	        let app = dracula.App.new(State { hits: 0 })
+	        app.get("/", home)
+	        dracula.serve(app)?
+	    }
+	}
+	```
+</section>
+
+<section class="landing-section">
+	<p class="eyebrow">Measured, not promised</p>
+	<h2>Performance snapshot.</h2>
 
 <div class="stats">
 	<div class="stat"><strong>107,103</strong><span>goodput req/s (Dracula)</span></div>
@@ -63,10 +136,12 @@ Measured on the release host at v0.8.0 (shared 16-vCPU x86-64 host, 2 s cells,
 	<div class="stat"><strong>78,838</strong><span>1 s smoke requests, zero errors</span></div>
 </div>
 
-See [Limits & compatibility](/reference/limits/) for the measured gaps and
-targets, and the repository `CHANGELOG.md` for the full benchmark report.
+<p class="landing-note">Measured at v0.8.0 on a shared 16-vCPU x86-64 host, 2 s cells, 500 ms warmup, keep-alive concurrency 16. <a href="/reference/limits/">See targets, limits and escape hatches →</a></p>
+</section>
 
-## Start reading
+<section class="landing-section">
+	<p class="eyebrow">Start reading</p>
+	<h2>Pick the next step.</h2>
 
 <CardGrid>
 	<LinkCard title="Getting started" href="/getting-started/" description="Install Blood, create an app and serve your first route." />
@@ -74,13 +149,13 @@ targets, and the repository `CHANGELOG.md` for the full benchmark report.
 	<LinkCard title="Requests & responses" href="/guides/requests-responses/" description="Ctx readers, response writers, cookies, forms, multipart and caching." />
 	<LinkCard title="Testing" href="/guides/testing/" description="In-memory calls, request builders, sessions, assertions and socket fixtures." />
 </CardGrid>
+</section>
 
-## Principles
+<section class="landing-section">
+	<p class="eyebrow">Principles</p>
+	<h2>Boring where it matters.</h2>
 
-- **One dependency at the boundary.** Dracula wraps `pkg/http`; parsers, TLS and
-  protocol state stay upstream unless a measured gap justifies more surface.
-- **Explicit ownership, no hidden runtime.** Pure handlers are fail-free function
-  pointers; state is one `Shared<Mutex<S>>`; effectful handlers use Blood
-  services and layers.
-- **Small, bounded surface.** Every queue, buffer, middleware table and body
-  path has a cap and a test for the cap and its failure mode.
+- **One dependency at the boundary.** Dracula wraps `pkg/http`; parsers, TLS and protocol state stay upstream unless a measured gap justifies more surface.
+- **Explicit ownership, no hidden runtime.** Pure handlers are fail-free function pointers; state is one `Shared<Mutex<S>>`; effectful handlers use Blood services and layers.
+- **Small, bounded surface.** Every queue, buffer, middleware table and body path has a cap and a test for the cap and its failure mode.
+</section>
