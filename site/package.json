@@ -1,0 +1,20 @@
+{
+  "name": "dracula-docs",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "bun@1.5.0",
+  "scripts": {
+    "dev": "bun --bun ./node_modules/.bin/astro dev",
+    "start": "bun --bun ./node_modules/.bin/astro dev",
+    "build": "bun --bun ./node_modules/.bin/astro build && bun scripts/gen-llms.mjs",
+    "preview": "bun --bun ./node_modules/.bin/astro preview",
+    "check-links": "bun scripts/check-links.mjs",
+    "astro": "bun --bun ./node_modules/.bin/astro"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.4",
+    "astro": "7.3.6",
+    "sharp": "0.35.3"
+  }
+}

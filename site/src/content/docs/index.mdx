@@ -1,0 +1,86 @@
+---
+title: Dracula
+description: A small, fast Express/Hono-style web framework for Blood, built on pkg/http.
+template: splash
+hero:
+  tagline: A small, fast Express/Hono-style web framework for Blood, built on pkg/http.
+  actions:
+    - text: Get started
+      link: /getting-started/
+      icon: right-arrow
+    - text: API reference
+      link: /reference/api/
+      icon: open-book
+    - text: GitHub
+      link: https://github.com/RanXom/dracula
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Dracula gives small Blood services the ergonomics of route tables, handlers,
+onion middleware, JSON helpers, shared state and graceful shutdown — while
+leaving HTTP parsing, framing, deadlines and body limits to `pkg/http`.
+
+<CardGrid stagger>
+	<Card title="Pure App&lt;S&gt;" icon="pencil">
+		Build routes with plain function pointers. No service wiring required for
+		request parsing, JSON, cookies, forms, caching or in-memory tests.
+	</Card>
+	<Card title="Bounded by design" icon="approve-check">
+		Fixed middleware tables, capped request pools, bounded multipart/forms,
+		bounded SSE queues and explicit body limits. Caps have failure-mode tests.
+	</Card>
+	<Card title="Streaming & workers" icon="rocket">
+		Serve chunked Pull responses, live SSE and WebSocket handoff over
+		`pkg/http` Exchange, offload blocking work to bounded worker lanes, and
+		shard pure apps or supervise processes.
+	</Card>
+	<Card title="Production ready" icon="setting">
+		`serve_ops` adds `/healthz`, `/readyz`, `/metrics`, structured access logs,
+		request IDs, forwarded trust, cooperative timeouts and safe settings reload.
+	</Card>
+	<Card title="Contracts & clients" icon="document">
+		Annotate pure routes for OpenAPI summaries, or use `@derive(http.Api)` for
+		typed contracts, generated clients/URL builders and effectful services.
+	</Card>
+	<Card title="Easy to test" icon="puzzle">
+		`TestRequest`, `TestResponse` assertions, `TestSession` cookie flows, raw
+		socket fixtures, `LogCapture.Memory` and in-memory `pkg/http` loopback.
+	</Card>
+</CardGrid>
+
+## Performance snapshot
+
+Measured on the release host at v0.8.0 (shared 16-vCPU x86-64 host, 2 s cells,
+500 ms warmup, closed-loop keep-alive concurrency 16):
+
+<div class="stats">
+	<div class="stat"><strong>107,103</strong><span>goodput req/s (Dracula)</span></div>
+	<div class="stat"><strong>87.9%</strong><span>of pkg/http App goodput</span></div>
+	<div class="stat"><strong>83.6%</strong><span>of raw pkg/http Handler</span></div>
+	<div class="stat"><strong>78,838</strong><span>1 s smoke requests, zero errors</span></div>
+</div>
+
+See [Limits & compatibility](/reference/limits/) for the measured gaps and
+targets, and the repository `CHANGELOG.md` for the full benchmark report.
+
+## Start reading
+
+<CardGrid>
+	<LinkCard title="Getting started" href="/getting-started/" description="Install Blood, create an app and serve your first route." />
+	<LinkCard title="Routing" href="/guides/routing/" description="Route patterns, methods, groups, named routes and build errors." />
+	<LinkCard title="Requests & responses" href="/guides/requests-responses/" description="Ctx readers, response writers, cookies, forms, multipart and caching." />
+	<LinkCard title="Testing" href="/guides/testing/" description="In-memory calls, request builders, sessions, assertions and socket fixtures." />
+</CardGrid>
+
+## Principles
+
+- **One dependency at the boundary.** Dracula wraps `pkg/http`; parsers, TLS and
+  protocol state stay upstream unless a measured gap justifies more surface.
+- **Explicit ownership, no hidden runtime.** Pure handlers are fail-free function
+  pointers; state is one `Shared<Mutex<S>>`; effectful handlers use Blood
+  services and layers.
+- **Small, bounded surface.** Every queue, buffer, middleware table and body
+  path has a cap and a test for the cap and its failure mode.
