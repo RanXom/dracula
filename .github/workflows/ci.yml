@@ -1,0 +1,208 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_JOBS: 4
+  BLOOD_THREADS: 4
+  MAKEFLAGS: -j4
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+  GOMAXPROCS: 4
+
+jobs:
+  blood:
+    name: Blood check, tests, lint, audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Ensure Clang is available
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
+      - name: Setup Blood toolchain
+        uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
+        with:
+          version: '0.0.23'
+      - name: Fetch locked packages
+        run: blood pkg fetch --frozen
+      - name: Check
+        run: blood check .
+      - name: Test
+        run: blood test . --timeout 120
+      - name: Lint
+        run: blood lint .
+      - name: Audit
+        run: ./scripts/audit.sh
+
+  system:
+    name: Real-binary system suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Ensure Clang is available
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
+      - name: Setup Blood toolchain
+        uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
+        with:
+          version: '0.0.23'
+      - name: Fetch locked packages
+        run: blood pkg fetch --frozen
+      - name: Run system suite
+        run: ./scripts/system.sh
+
+  python:
+    name: Python tooling tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test benchmark tooling
+        run: ./scripts/test_python.sh
+
+  go:
+    name: Go loadgen tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: bench/loadgen/go.mod
+          cache: false
+      - name: Test load generator
+        run: ./scripts/test_go.sh
+
+  site:
+    name: Docs site build and link check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build docs site
+        run: bun run build
+      - name: Check internal links
+        run: bun run check-links
+      - name: Build production container image
+        run: docker build --tag dracula-docs:ci .
+      - name: Smoke-test container image
+        run: |
+          docker run --detach --name dracula-docs-ci --publish 18080:80 dracula-docs:ci
+          trap 'docker rm --force dracula-docs-ci >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18080/ >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:18080/ | grep -q '<title>'
+          curl -fsS http://127.0.0.1:18080/llms.txt | grep -q '^# Dracula'
+          curl -fsS http://127.0.0.1:18080/llms-full.txt | grep -q '^# Dracula documentation'
+
+  pr-bot:
+    name: PR summary bot
+    if: always() && github.event_name == 'pull_request'
+    needs: [blood, system, python, go, site]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Summarize checks on the pull request
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          BLOOD_RESULT: ${{ needs.blood.result }}
+          SYSTEM_RESULT: ${{ needs.system.result }}
+          PYTHON_RESULT: ${{ needs.python.result }}
+          GO_RESULT: ${{ needs.go.result }}
+          SITE_RESULT: ${{ needs.site.result }}
+        with:
+          script: |
+            const marker = '<!-- dracula-ci-bot -->';
+            const results = [
+              ['Blood check, tests, lint, audit', process.env.BLOOD_RESULT],
+              ['Real-binary system suite', process.env.SYSTEM_RESULT],
+              ['Python tooling tests', process.env.PYTHON_RESULT],
+              ['Go loadgen tests', process.env.GO_RESULT],
+              ['Docs site build and link check', process.env.SITE_RESULT],
+            ];
+            const icon = (result) => {
+              if (result === 'success') return '✅';
+              if (result === 'skipped') return '⏭️';
+              if (result === 'cancelled') return '⏹️';
+              return '❌';
+            };
+            const rows = results
+              .map(([name, result]) => `| ${name} | ${icon(result)} ${result} |`)
+              .join('\n');
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = `${marker}
+            ### Dracula CI
+
+            | Check | Result |
+            | --- | --- |
+            ${rows}
+
+            [View workflow run](${runUrl})`;
+
+            await core.summary.addRaw(body, true).write();
+            try {
+              const { owner, repo } = context.repo;
+              const issue_number = context.payload.pull_request.number;
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number,
+                per_page: 100,
+              });
+              const existing = comments.find(
+                (comment) => comment.user?.type === 'Bot' && comment.body?.includes(marker)
+              );
+              if (existing) {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+              } else {
+                await github.rest.issues.createComment({ owner, repo, issue_number, body });
+              }
+            } catch (error) {
+              core.warning(`Could not post PR summary comment (fork PR tokens are read-only): ${error.message}`);
+            }
