@@ -1,0 +1,56 @@
+/// Bounded temp-file handles for multipart uploads. The pure multipart parser keeps uploads in
+/// memory; applications that need temp files for an upload can write a bounded part with
+/// [[TempUpload.create]] (exclusive create, no overwrite) and must consume the linear handle with
+/// [[TempUpload.cleanup]] (or `defer TempUpload.cleanup(move handle) ?? ()`) to close and remove
+/// the file on every structured exit.
+namespace dracula
+
+/// Linear handle to a temp upload file. Consuming with [[TempUpload.cleanup]] removes it; the
+/// compiler rejects dropping the handle without cleanup.
+pub linear struct TempUpload {
+    priv path: str,
+    priv len: u64,
+}
+
+/// Number of bytes written to the temp file.
+pub fn TempUpload.len(t: TempUpload) -> u64 {
+    t.len
+}
+
+/// Filesystem path of the temp file.
+pub fn TempUpload.path(t: TempUpload) -> str {
+    t.path.clone()
+}
+
+/// Writes `bytes` to a new file at `dir/name` using exclusive create (`O_EXCL`; existing files
+/// and symlinks fail with `Exists`). The file descriptor is closed before returning; cleanup
+/// removes the path. Callers should use a trusted directory and a unique name, and pass upload
+/// bytes already bounded by [[MultipartLimits]] or the route body cap.
+pub fn TempUpload.create(dir: str, name: str, bytes: [u8]) -> TempUpload
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join(dir, name)
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateNew)?
+    try {
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch {
+        err => {
+            std.sys.Fs.close_quiet(move fd)
+            let _ = try {
+                std.sys.Fs.remove(path)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            fail err
+        }
+    }
+    std.sys.Fs.close(move fd)?
+    TempUpload { path, len: bytes.len }
+}
+
+/// Closes and removes the temp file, consuming the linear handle. Cleanup errors are returned so
+/// callers can log them; the handle is consumed even when removal fails.
+pub fn TempUpload.cleanup(move t: TempUpload) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let TempUpload { path, len: _ } = move t
+    std.sys.Fs.remove(path)?
+}

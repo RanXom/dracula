@@ -1,6 +1,6 @@
 # Public API
 
-This document defines the shipped v0.1 pure surface, the v0.2 effectful bridge, the v0.3 route composition surface, the v0.4 streaming bridge, the v0.5 worker/shard/supervisor surface and the v0.6 operations surface. Names and signatures match the code at tag `v0.6.0`; compiler-driven spellings are noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.6.
+This document defines the shipped v0.1 pure surface, the v0.2 effectful bridge, the v0.3 route composition surface, the v0.4 streaming bridge, the v0.5 worker/shard/supervisor surface, the v0.6 operations surface and the v0.7 web platform surface. Names and signatures match the code at tag `v0.7.0`; compiler-driven spellings are noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.7.
 
 ## Hello server
 
@@ -43,6 +43,10 @@ The user adds one dependency (`dracula`) and grants whatever its manifest asks f
 | `dracula.OpsRuntime` | Reloadable operations policy (`access_log`, `request_id`, `metrics`, `trusted_forwarded_hops`). |
 | `dracula.HealthCheck` | Pluggable liveness/readiness service (`check(HealthKind) -> HealthStatus`); `HealthCheck.Default` is always healthy. |
 | `dracula.Metrics` | Shareable metrics sink service with `Metrics.Memory` and `Metrics.Null` layers; `MetricsSnapshot`/`MetricsState` hold bounded counters and exposition. |
+| `dracula.StaticOptions`/`StaticSymlinks`/`StaticFiles` | `http.Exchange` static file layer/helper over pkg/http: trusted root, symlink policy, ranges, conditional GET, caps and cache headers. |
+| `dracula.CookieOptions`/`SameSite`/`CookieSigner` | Pure cookie parse/format options and the injected signing service seam; no built-in crypto. |
+| `dracula.FormData`/`FormLimits`/`FormError`/`MultipartForm`/`MultipartLimits`/`UploadFile` | Bounded urlencoded and multipart parsing types for pure handlers and effectful layers. |
+| `dracula.TempUpload`/`CacheControl` | Linear temp-file handle for disk upload cleanup and `Cache-Control` directive builder. |
 
 Users do not import `pkg/http` for the common path. The raw response field remains reachable for escape hatches, and that access requires adding `http` directly.
 
@@ -205,6 +209,11 @@ app.error(app_error)
 | `c.timeout_ms()` | `u64` | Cooperative route timeout budget in ms from `App.route_timeout`; `0` means none. |
 | `c.deadline_ms()` | `Option<u64>` | Monotonic milliseconds deadline when a route timeout is set. |
 | `c.timed_out()` | `bool` | Whether the cooperative timeout deadline has passed (`false` without a timeout). |
+| `c.cookie(name)` | `Option<str>` | First matching RFC 6265 cookie value, trimmed/unquoted; malformed cookies never trap. |
+| `c.form(limits = FormLimits.default())` | `FormData fails { FormError }` | Decodes `application/x-www-form-urlencoded` with field/body caps. |
+| `c.multipart(limits = MultipartLimits.default())` | `MultipartForm fails { FormError }` | Strict bounded in-memory `multipart/form-data` fields and files. |
+| `c.not_modified(etag, modified = None)` | `bool` | Request `If-None-Match`/`If-Modified-Since` selects `304` for GET/HEAD. |
+| `c.apply_conditional(etag, modified = None)` | `bool` | Sets validators and answers `304`/`412`; returns `true` if answered. |
 | `c.param(name)` | `Option<str>` | Decoded path parameter by name. Malformed escape or invalid UTF-8 gives `None`. |
 | `c.param_u64(name)` | `Option<u64>` | Decimal digits only; overflow or junk gives `None`. |
 | `c.query(name)` | `Option<str>` | First query pair with that name; `%XX` and `+` decode; malformed pair gives `None`. |
@@ -238,6 +247,10 @@ Parsing details:
 | `c.redirect_permanent(location)` | `308 Permanent Redirect` with `Location`, empty body |
 | `c.set_header(name, value)` | Replaces a header; validates token/value; rejects framing and hop-by-hop names; returns `bool` |
 | `c.add_header(name, value)` | Appends a repeated header; same validation; returns `bool` |
+| `c.set_cookie(name, value, options = CookieOptions {})` | Appends validated `Set-Cookie`; returns `bool` (caps: 64/4096/512 bytes) |
+| `c.clear_cookie(name, path = "/")` | Appends `Set-Cookie` with empty value and `Max-Age=0`; returns `bool` |
+| `c.set_etag(tag)` / `c.set_last_modified(ts)` | Validates and sets `ETag` / `Last-Modified`; returns `bool` |
+| `c.set_cache_control(value)` / `c.set_cache_policy(cc)` | Validates and sets `Cache-Control` from text or `CacheControl`; returns `bool` |
 
 Headers set before or after the body helper survive. `Ctx` stores pending headers in a validated `http.HeaderBuf`; dispatch applies them to the final response before serialization. Invalid headers make `set_header`/`add_header` return `false` and leave the response unchanged.
 
@@ -262,6 +275,10 @@ Raw escape hatch: `c.res` is an `http.Response` for users who depend on `http` d
 | Cooperative route timeout budget elapsed | `504 Gateway Timeout`, plain text, after handler/chain returns; handlers may stop early via `Ctx.timed_out()` |
 | `/healthz` live check fails; `/readyz` ready check fails or server draining | `503 Service Unavailable` (`unhealthy`, `not ready`, `not ready (draining)`) |
 | Reserved path method other than `GET`/`HEAD` | `405 Method Not Allowed` with `Allow: GET, HEAD` and `Cache-Control: no-store` |
+| `Ctx.form`/`Ctx.multipart` malformed syntax or invalid UTF-8 | `400` (`FormError.InvalidUtf8`/`InvalidBoundary`/`MalformedMultipart`) |
+| `Ctx.form`/`Ctx.multipart` wrong media type | `415` (`FormError.WrongContentType`) |
+| `Ctx.form`/`Ctx.multipart` over field/part/body caps | `413` (`FormError.TooManyFields`/`FieldTooLarge`/`BodyTooLarge`/`TooManyParts`/`HeadersTooLarge`/`PartTooLarge`) |
+| Static file traversal/symlink escape/missing | `404`; bad method `405` with `Allow: GET, HEAD`; over `max_file_bytes` `413`; bad range `416`; failed `If-Match`/`If-None-Match` on non-GET `412` |
 
 Custom 404/405/error handlers are available on apps and route groups (v0.3). JSON problem envelopes and custom error-body formats remain user code or a future release.
 
@@ -282,7 +299,7 @@ let cfg = dracula.Config {
 dracula.serve_with(app, cfg)?
 ```
 
-Constants: `dracula.LOOPBACK` (`127.0.0.1` as host-order IPv4 `u32`), `dracula.ANY_ADDR` (`0.0.0.0`) and `dracula.MAX_SHARDS` (`64`). Defaults match `pkg/http` where one exists. `reuseport` maps to `SO_REUSEPORT` listener configuration. `Config.validate(cfg)` rejects `shards == 0`, `shards > MAX_SHARDS` and `max_conns == 0` with `BuildError.InvalidConfig { message }`; all Dracula serve entry points call it before binding. `shards` is consumed by `serve_shards`/`serve_shards_until` (and is ignored by the caller-owned `serve_shards_on`). `queue_at_cap` stays out until benchmarks compare close-on-cap with accept pause.
+Constants: `dracula.LOOPBACK` (`127.0.0.1` as host-order IPv4 `u32`), `dracula.ANY_ADDR` (`0.0.0.0`) and `dracula.MAX_SHARDS` (`64`). Defaults match `pkg/http` where one exists. `reuseport` maps to `SO_REUSEPORT` listener configuration. `Config.validate(cfg)` rejects `shards == 0`, `shards > MAX_SHARDS` and `max_conns == 0` with `BuildError.InvalidConfig { message }`; all Dracula serve entry points call it before binding. `shards` is consumed by `serve_shards`/`serve_shards_until` (and is ignored by the caller-owned `serve_shards_on`). `queue_at_cap` stays out until benchmarks compare close-on-cap with accept pause. `Config.max_body` is the only pre-body cap on the pure `App<S>` path; per-route `BodyPlan` policies are not attached to Dracula routes in v0.7 (exchange layers can use `http.RouterBuilder.add_with_plan` directly).
 
 Hard limits from `pkg/http` that stay fixed: 8 KiB head, 32 header fields, 4 KiB pooled read buffers, 256 KiB outbound pipeline buffer, 5 s default drain, and 2 s linger. Raising head limits means using `pkg/http` directly.
 
@@ -484,6 +501,65 @@ provide {
 - Exchange and worker observation layers: `ObservedExchange: http.Exchange needs { http.Exchange, Metrics, std.Log }` wraps `on_send` to record response status/latency metrics and a reduced access event (`request_id` = pkg/http session sequence, `route_id`, `conn_id`, `status`, `duration_ms`; no method/path/bytes). `MeteredWorkerLane: http.WorkerLane needs { http.WorkerLane, Metrics }` forwards lane operations and updates `worker_queue_depth` from `in_flight` and counts `try_submit` overload rejections. `serve_workers_observed(cfg = Config.default(), worker = WorkerConfig.default()) -> ()` wraps `serve_workers` with both layers and requires the caller to provide `Metrics` and `std.Log` plus the usual worker/streaming services. Parser/body/accept refusals that never reach Exchange hooks are not observed.
 - Limits: `serve_ops` health checks run on the reactor task between turns, so custom check layers should stay fast/bounded; forwarded trust is static hop configuration without peer verification; timeout cancellation is cooperative; metrics exposition is fixed-size text. `pkg/http` provides no public active-connection count or running-handler cancellation.
 
+## Web platform features (v0.7)
+
+v0.7 adds static files, cookies, forms/multipart parsing and conditional/cache helpers. IO-backed static serving lives on the `http.Exchange` bridge; cookie/form/multipart/cache helpers are pure `Ctx` functions so pure handlers keep no IO services. TLS and server response compression are documented proxy-only below.
+
+### Static files (`StaticFiles` Exchange layer)
+
+```blood
+let root = std.path.OsPath.from_str("public")
+provide {
+    std.sys.Host,
+    http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None,
+    dracula.StaticFiles(move root, dracula.StaticOptions {
+        cache_control: Option.Some("public, max-age=60"),
+    }),
+} {
+    dracula.serve_streaming()?
+}
+```
+
+- `dracula.StaticFiles(root: std.path.OsPath, options: StaticOptions): http.Exchange needs { std.sys.Fs }` registers `GET /` and `GET /*path` (pkg/http adds HEAD fallback and 405 `Allow`), captures `root`/`options`, and delegates every matched request to `http.serve_file`. Static files cannot run inside pure `App<S>` handlers because stored handler function pointers cannot declare `needs { std.sys.Fs }`; use `StaticFiles` or a custom Exchange layer.
+- `dracula.StaticOptions { index: Option<str> = Some("index.html"), cache_control: Option<str> = None, symlinks: StaticSymlinks = Forbid, redirect_trailing_slash: bool = true, max_file_bytes: u64 = 16_777_216, nosniff: bool = true, sniff_content_type: bool = true }`; `StaticOptions.default()` yields those values. `StaticSymlinks.Forbid` rejects symlinks at root/intermediate/leaf; `.WithinRoot` follows only links whose resolved target stays beneath canonical root. `max_file_bytes` maps to `http.FileOptions.max_buffered_bytes` on both GET and HEAD and answers `413 Content Too Large` above it.
+- `dracula.static_file(root, relative_path, req, options = StaticOptions.default()) -> http.Response needs { std.sys.Fs }` is the helper for custom Exchange layers and URL prefixes (pass the raw path suffix below the mount prefix; see `AssetMount` in `src/static/static_tests.blood`). `pkg/http` handles: RFC 9110 conditional requests (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `If-Range`), single byte ranges (`206`, `416` with `Content-Range`), weak ETag/Last-Modified, trailing-slash `308` redirects, safe MIME sniffing, `nosniff`, HEAD, method 405 and sanitized `Cache-Control` values (CR/LF/OWS dropped).
+- Path security: encoded/raw traversal (`..`, `%2e%2e`), encoded slashes/backslashes, NUL/control bytes, Windows device names/relative forms, bad index names, non-regular files and symlink escapes return `404` after checking seeded targets so missing-file behavior cannot mask a bypass. **Trusted-root precondition:** `root` must be a directory tree whose intermediate directories cannot be concurrently swapped by untrusted writers; `std.sys.Fs` lacks `open_at`/`O_NOFOLLOW` directory traversal, so `SymlinkPolicy` cannot close that TOCTOU window yet. Default max is 16 MiB and files are buffered into an `http.Response`.
+- `examples/static` and the `static` system scenario exercise directory index, redirect, HEAD, range/416, ETag/Last-Modified `304`, `If-Match` 412, 405, traversal and symlink escape refusal.
+
+### Cookies
+
+- `dracula.CookieOptions { http_only: bool = true, secure: bool = true, same_site: SameSite = SameSite.Lax, path: str = "/", max_age: Option<u64> = Option.None }`; `CookieOptions.default()`; `SameSite` is `Strict`, `Lax` or `None`.
+- `Ctx.cookie(name) -> Option<str>` reads the first matching RFC 6265 pair from the request `Cookie` header (first header line, trimmed/unquoted); malformed cookies return `None` and never trap.
+- `Ctx.set_cookie(name, value, options = CookieOptions {}) -> bool` validates through `pkg/http.Cookie.format` and appends `Set-Cookie` (multiple calls preserve order). Dracula caps name/value/path at `64`/`4096`/`512` bytes; invalid token names, CR/LF/control/`;` in values, non-absolute or control paths, and `SameSite=None` without `Secure` return `false` without changing headers. `Ctx.clear_cookie(name, path = "/") -> bool` appends an empty value with `Max-Age=0`.
+- Signed/encrypted cookie helpers are **not shipped**: Blood `std.crypto`, BLAKE3 and TLS are explicitly pre-alpha/unaudited in the toolchain and pkg/http README. `dracula.CookieSigner` is an injected service seam:
+  ```blood
+  pub shareable service CookieSigner {
+      fn sign(payload: str) -> Option<str>;
+      fn verify(token: str) -> Option<str>;
+  }
+  ```
+  Provide a layer backed by an audited signing service (or terminate session signing at a trusted proxy) and use it from effectful `http.App`/`http.Exchange` middleware; pure `App<S>` handlers cannot call services. Do not use `http.Cookie.sign`/`verify` in production until Blood crypto is audited.
+
+### Forms and multipart
+
+- `dracula.FormLimits { max_fields: u64 = 128, max_field_bytes: u64 = 16384, max_body_bytes: u64 = 1_048_576 }`; `FormLimits.default()`. `Ctx.form(limits = FormLimits.default()) -> FormData fails { FormError }` requires `Content-Type: application/x-www-form-urlencoded` (media type case-insensitive, parameters allowed), decodes UTF-8 body with `http.Form.parse` (malformed escapes kept as sent), enforces counts and lengths. `FormData.len()`, `is_empty()`, `get(name)` (first value) and `get_all(name)` (insertion order) return owned copies. `parse_form_body(body, limits)` is the pure body-only helper for effectful layers.
+- `dracula.MultipartLimits { max_parts: 32, max_headers: 16, max_header_bytes: 4096, max_field_bytes: 16384, max_file_bytes: 1_048_576, max_body_bytes: 1_048_576, max_filename_bytes: 255 }`; `MultipartLimits.default()`. `Ctx.multipart(limits = MultipartLimits.default()) -> MultipartForm fails { FormError }` requires `multipart/form-data` with a validated boundary (1..70 visible ASCII bytes, no quotes/backslash, duplicates rejected) and parses strict CRLF-delimited parts into `fields` and in-memory `UploadFile { field, filename, content_type, bytes }`. `MultipartForm` exposes `len()`, `field_count()`, `file_count()`, `get(name)` and `files() -> [UploadFile]` (borrowed wire order). `multipart_boundary(content_type) -> Option<str>` and `parse_multipart_body(body, boundary, limits)` expose the same parser to effectful `http.Exchange` layers.
+- Security and caps: malformed boundaries, bare LF/folded headers, duplicate `Content-Disposition`/`Content-Type`, invalid header names/values, missing/duplicate `name`, path separators or control bytes in `filename`, truncated/extra epilogue data and non-UTF-8 field values fail `FormError.MalformedMultipart`/`InvalidUtf8` (400). Wrong media type is `415`. Field/part/header/body/file limits fail `413`. `FormError.message()` returns a short plain-text body; `ToStatus` maps as listed in Defaults and errors. The pure parser creates **no temp files**; all upload bytes stay in memory bounded by `Config.max_body` (pre-body shell cap) and `MultipartLimits`.
+- `dracula.TempUpload` is a **linear** handle for applications that need disk-spooled upload files: `TempUpload.create(dir, name, bytes) -> TempUpload needs { std.sys.Fs } fails { std.sys.IoError }` creates a new file exclusively (`ReadWriteCreateNew`, no overwrite/symlink follow), writes and closes it; `TempUpload.path(handle)`, `TempUpload.len(handle)`; `TempUpload.cleanup(move handle) needs { std.sys.Fs } fails { std.sys.IoError }` removes the file and consumes the handle. The compiler rejects dropping a `TempUpload`; use `defer TempUpload.cleanup(move handle) ?? ()` or clean before returning. `examples/uploads` parses multipart in an Exchange layer, writes files through `TempUpload`, cleans up and returns a summary; its unit/system checks assert the temp directory is empty even after malformed/oversized requests. `pkg/http.BodyPlan.Spool` (no temp-file runtime lane yet) remains an upstream gap.
+
+### Conditional requests and caching
+
+- `dracula.CacheControl { public, private, no_cache, no_store, must_revalidate, immutable, max_age: Option<u64>, s_maxage: Option<u64> }`; `CacheControl.default()`; `CacheControl.format()` emits directives in deterministic order (`public, private, no-store, no-cache, must-revalidate, immutable, max-age=N, s-maxage=N`) and returns `""` when `public && private` or empty. `MAX_ETAG_BYTES = 128`, `MAX_CACHE_CONTROL_BYTES = 256`.
+- `Ctx.set_etag(tag) -> bool` accepts a well-formed weak/strong quoted ETag (etagc bytes, no controls/quotes inside); `Ctx.set_last_modified(ts) -> bool` formats IMF-fixdate via `http.format_date`; `Ctx.set_cache_control(value) -> bool` accepts 1..256 visible bytes and rejects CR/LF/control/DEL; `Ctx.set_cache_policy(cc) -> bool` formats `cc`.
+- `Ctx.not_modified(etag, modified = None) -> bool` evaluates the request's `If-None-Match`/`If-Modified-Since` with `http.check_conditions` (GET/HEAD only, weak comparison for `If-None-Match`, floor-second IMS). `Ctx.apply_conditional(etag, modified = None) -> bool` sets valid `ETag`/`Last-Modified` pending headers, then for `304`/`412` replaces `c.res` with an empty-body response (keeping pending headers such as `Cache-Control`) and returns `true`; invalid `etag` leaves it inactive and returns `false`. Handlers can also read `c.header("If-None-Match")` directly.
+- Static files use pkg/http's full precondition/range engine rather than these dynamic helpers (including strong `If-Match` and `If-Range` fallback).
+
+### Compression, TLS/HTTP2 and per-route body limits
+
+- **Server response compression is not shipped.** `pkg/http` has only client decompression (`client/decompress.blood`) and no tested server response compression/negotiation helper; `std.compress.gzip` exists, but v0.7 scope gates negotiation on a pkg/http codec. Compress at a reverse proxy (and never negotiate compression on already-compressed content). Revisit when pkg/http adds a bounded server codec.
+- **TLS and HTTP/2 are documented proxy-only.** `pkg/http` exposes experimental `BoundServer.run_tls*`/H2 server shells, but the pkg/http README and Blood package guide mark `std.crypto`, BLAKE3, TLS and anything built on them as early pre-alpha and unaudited, so v0.7 does not add a TLS listener or HTTP/2 composition path to core Dracula. Terminate TLS/HTTP2 at a reverse proxy and forward cleartext HTTP/1.1 to Dracula/Exchange; experimental users can compose `pkg/http` directly behind the documented escape hatch.
+- **Per-route body limits remain deferred.** Pure `App<S>` uses Dracula's own router and only passes global `Config.max_body` to pkg/http; attaching `http.BodyPlan` caps would require route-policy wiring into the pure router, and post-buffer checks would not prevent memory growth. Exchange layers can call `http.RouterBuilder.add_with_plan` with `BodyPlan.Buffer { max_bytes }` directly; pure apps use global `Config.max_body` until tightly integrated.
+
 ## Escape hatches and limits
 
 ### Service-backed handlers (database, files, clock, outbound HTTP)
@@ -507,7 +583,7 @@ This boundary is a v0.2 product decision, not an oversight.
 - Peer addresses, TLS scheme or connection counts from the transport (pkg/http exposes none; forwarded trust is explicit hop config and `Metrics.set_connections` is caller-supplied).
 - Per-route body limits and custom body plans.
 
-Dracula v0.6 covers the pure route table, effectful `http.App` bridge, `http.Exchange` streaming bridge, bounded worker lane wrappers, pure `App<S>` shards, a supervisor example and the operations server (`serve_ops`) with health/readiness, metrics, access logs, request IDs, explicit forwarded trust, validated settings reload and cooperative route timeouts. Live request-body streaming, persistent WebSocket sessions, preemptive/worker timeouts, sharded Exchange helpers and broader protocol features remain follow-ups.
+Dracula v0.7 covers the pure route table, effectful `http.App` bridge, `http.Exchange` streaming bridge, bounded worker lane wrappers, pure `App<S>` shards, a supervisor example, the operations server (`serve_ops`) and web platform helpers (static files, cookies, forms/multipart, conditional/cache helpers, linear temp uploads). Live request-body streaming, persistent WebSocket sessions, built-in cookie crypto, compressed/TLS/HTTP2 listeners, preemptive/worker timeouts, per-route body limits, sharded Exchange helpers and broader protocol features remain follow-ups.
 
 ## Naming and style
 

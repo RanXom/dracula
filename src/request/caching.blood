@@ -1,0 +1,156 @@
+/// Conditional-request and cache-header helpers for pure handlers. Static files use
+/// `pkg/http`'s full RFC 9110 precondition/range engine; these helpers cover dynamic responses.
+namespace dracula
+
+pub const MAX_ETAG_BYTES: u64 = 128u64
+pub const MAX_CACHE_CONTROL_BYTES: u64 = 256u64
+
+priv fn valid_etag(tag: str) -> bool {
+    if tag.len == 0u64 || tag.len > MAX_ETAG_BYTES { return false }
+    let start: u64 = if tag.starts_with("W/") { 2u64 } else { 0u64 }
+    if tag.len - start < 2u64 { return false }
+    if tag.byte(start) != '"' || tag.byte(tag.len - 1u64) != '"' { return false }
+    let i: u64 = start + 1u64
+    while i < tag.len - 1u64 {
+        let b: u8 = tag.byte(i)
+        let ok: bool = b == 0x21u8 || (b >= 0x23u8 && b <= 0x7Eu8) || b >= 0x80u8
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Response `Cache-Control` directives for [[CacheControl.format]] and `Ctx.set_cache_policy`.
+@derive(Copy, Eq, Show)
+pub struct CacheControl {
+    pub public: bool = false,
+    pub private: bool = false,
+    pub no_cache: bool = false,
+    pub no_store: bool = false,
+    pub must_revalidate: bool = false,
+    pub immutable: bool = false,
+    pub max_age: Option<u64> = Option.None,
+    pub s_maxage: Option<u64> = Option.None,
+}
+
+pub fn CacheControl.default() -> CacheControl {
+    CacheControl {}
+}
+
+priv fn push_cc(mut out: str, first: bool, text: str) -> bool {
+    if !first { out.push(", ") }
+    out.push(text)
+    false
+}
+
+/// Formats `cc` as a `Cache-Control` field value. Returns `""` when both `public` and `private`
+/// are set or when no directive is enabled.
+pub fn CacheControl.format(cc: CacheControl) -> str {
+    if cc.public && cc.private { return "" }
+    let out: str = std.text.with_capacity(96u64)
+    let first: bool = true
+    if cc.public { first = push_cc(mut out, first, "public") }
+    if cc.private { first = push_cc(mut out, first, "private") }
+    if cc.no_store { first = push_cc(mut out, first, "no-store") }
+    if cc.no_cache { first = push_cc(mut out, first, "no-cache") }
+    if cc.must_revalidate { first = push_cc(mut out, first, "must-revalidate") }
+    if cc.immutable { first = push_cc(mut out, first, "immutable") }
+    match cc.max_age {
+        .Some(secs) => {
+            if !first { out.push(", ") }
+            out.push("max-age=")
+            out.push_u64(secs)
+            first = false
+        },
+        .None => (),
+    }
+    match cc.s_maxage {
+        .Some(secs) => {
+            if !first { out.push(", ") }
+            out.push("s-maxage=")
+            out.push_u64(secs)
+            first = false
+        },
+        .None => (),
+    }
+    if first { return "" }
+    out
+}
+
+/// Sets the `ETag` pending header when `tag` is a well-formed weak or strong entity-tag.
+pub fn Ctx.set_etag<S: std.Portable>(mut c: Ctx<S>, tag: str) -> bool {
+    if !valid_etag(tag) { return false }
+    c.set_header("ETag", tag)
+}
+
+/// Sets the `Last-Modified` pending header from `ts` in IMF-fixdate form.
+pub fn Ctx.set_last_modified<S: std.Portable>(mut c: Ctx<S>, ts: std.time.Timestamp) -> bool {
+    c.set_header("Last-Modified", http.format_date(ts))
+}
+
+/// Sets a validated literal `Cache-Control` pending header. Values must be 1..256 visible
+/// bytes (no CR/LF/NUL/control bytes) so header injection is impossible.
+pub fn Ctx.set_cache_control<S: std.Portable>(mut c: Ctx<S>, value: str) -> bool {
+    if value.len == 0u64 || value.len > MAX_CACHE_CONTROL_BYTES { return false }
+    let bytes: [u8] = value
+    for i in 0..bytes.len {
+        let b: u8 = bytes[i]
+        if b < 0x20u8 || b == 0x7Fu8 { return false }
+    }
+    c.set_header("Cache-Control", value)
+}
+
+/// Formats and sets `Cache-Control` from a [[CacheControl]] value; returns `false` when the
+/// directives are conflicting or empty.
+pub fn Ctx.set_cache_policy<S: std.Portable>(mut c: Ctx<S>, cc: CacheControl) -> bool {
+    let value: str = cc.format()
+    if value.len == 0u64 { return false }
+    c.set_cache_control(value)
+}
+
+/// Whether the request's `If-None-Match` / `If-Modified-Since` preconditions select
+/// `304 Not Modified` for a `GET`/`HEAD` representation with `etag` and optional `modified`.
+pub fn Ctx.not_modified<S: std.Portable>(
+    c: Ctx<S>,
+    etag: str,
+    modified: Option<std.time.Timestamp> = Option.None,
+) -> bool {
+    let current: Option<str> = if valid_etag(etag) { Option.Some(etag.clone()) } else { Option.None }
+    let result: http.Precondition = http.check_conditions(c.req.wire(), c.req.rx.view_of(), modified, current)
+    result is .NotModified
+}
+
+/// Sets `ETag`/`Last-Modified` from valid validators, evaluates RFC 9110 request preconditions,
+/// and answers `304 Not Modified` or `412 Precondition Failed` by replacing `c.res` with an
+/// empty body. Returns `true` when a conditional response was applied. An invalid `etag` leaves
+/// the helper inactive (`false`) rather than emitting an invalid header.
+pub fn Ctx.apply_conditional<S: std.Portable>(
+    mut c: Ctx<S>,
+    etag: Option<str>,
+    modified: Option<std.time.Timestamp> = Option.None,
+) -> bool {
+    let current: Option<str> = match etag {
+        .Some(tag) => if valid_etag(tag) { Option.Some(tag.clone()) } else { return false },
+        .None => Option.None,
+    }
+    match current {
+        .Some(tag) => { let _ = c.set_header("ETag", tag) },
+        .None => (),
+    }
+    match modified {
+        .Some(ts) => { let _ = c.set_header("Last-Modified", http.format_date(ts)) },
+        .None => (),
+    }
+    let result: http.Precondition = http.check_conditions(c.req.wire(), c.req.rx.view_of(), modified, current)
+    match result {
+        http.Precondition.NotModified => {
+            c.res = http.Response.empty(304u16)
+            true
+        },
+        http.Precondition.PreconditionFailed => {
+            c.res = http.Response.empty(412u16)
+            true
+        },
+        http.Precondition.Proceed => false,
+    }
+}

@@ -1,0 +1,96 @@
+/// Static file serving over the `http.Exchange` bridge. Static files need `std.sys.Fs`, so they
+/// cannot run inside pure `App<S>` handlers; `StaticFiles` is an Exchange layer and
+/// [[static_file]] is the reusable helper for custom Exchange layers. All path resolution,
+/// traversal/symlink checks, ranges and RFC 9110 conditional GET handling come from
+/// `pkg/http`'s static module. `root` must be a trusted directory tree (see pkg/http's
+/// documented trusted-root/TOCTOU precondition).
+namespace dracula
+
+pub const DEFAULT_STATIC_MAX_BYTES: u64 = 16_777_216u64;
+
+/// Symlink handling for static files; maps to `pkg/http` `SymlinkPolicy`.
+@derive(Copy, Eq, Show)
+pub enum StaticSymlinks {
+    /// Reject symlinks at the root, intermediate segments and leaf.
+    Forbid,
+    /// Allow symlinks only when their resolved target stays beneath the canonical root.
+    WithinRoot,
+}
+
+/// Static file options. Defaults match `pkg/http`: `index.html`, symlinks forbidden, 16 MiB
+/// buffered-file cap, trailing-slash directory redirects, `nosniff` on and MIME sniffing on.
+pub struct StaticOptions {
+    pub index: Option<str> = Option.Some("index.html"),
+    pub cache_control: Option<str> = Option.None,
+    pub symlinks: StaticSymlinks = StaticSymlinks.Forbid,
+    pub redirect_trailing_slash: bool = true,
+    pub max_file_bytes: u64 = DEFAULT_STATIC_MAX_BYTES,
+    pub nosniff: bool = true,
+    pub sniff_content_type: bool = true,
+}
+
+pub fn StaticOptions.default() -> StaticOptions {
+    StaticOptions {}
+}
+
+priv fn to_http_options(options: StaticOptions) -> http.FileOptions {
+    let symlinks: http.SymlinkPolicy = match options.symlinks {
+        .Forbid => http.SymlinkPolicy.Forbid,
+        .WithinRoot => http.SymlinkPolicy.WithinRoot,
+    }
+    let index: Option<str> = match options.index {
+        .Some(v) => Option.Some(v.clone()),
+        .None => Option.None,
+    }
+    let cache: Option<str> = match options.cache_control {
+        .Some(v) => Option.Some(v.clone()),
+        .None => Option.None,
+    }
+    http.FileOptions {
+        index: index,
+        cache_control: cache,
+        symlinks: symlinks,
+        redirect_trailing_slash: options.redirect_trailing_slash,
+        max_buffered_bytes: options.max_file_bytes,
+        nosniff: options.nosniff,
+        sniff_content_type: options.sniff_content_type,
+    }
+}
+
+/// Serves `relative_path` beneath `root` for `req` into a buffered `http.Response` under Dracula
+/// options. `relative_path` is the raw request path portion below the mount prefix (for a root
+/// mount pass `req.path()` decoded as UTF-8). Path traversal, symlink escapes, ranges and
+/// conditional GET are validated by `pkg/http`; files over `max_file_bytes` return `413`.
+pub fn static_file(
+    root: std.path.OsPath,
+    relative_path: str,
+    req: http.Request,
+    options: StaticOptions = StaticOptions.default(),
+) -> http.Response needs { std.sys.Fs } {
+    http.serve_file(root, relative_path, req, to_http_options(options))
+}
+
+/// Root-mounted static file server Exchange layer. Register it as the provided `http.Exchange`
+/// base (for example with `add`/`serve_streaming`) or use [[static_file]] inside a custom
+/// Exchange layer to mount assets under a prefix or combine with dynamic routes.
+///
+/// `routes` registers `GET /` and `GET /*path`; `pkg/http` adds HEAD fallback and `405 Allow`.
+/// Requests with malformed UTF-8 paths get `404`; all validation errors are pkg/http's
+/// `404`/`405`/`413`/`416`/`412` responses, and `cache_control` CR/LF injection is dropped.
+pub layer StaticFiles(move root: std.path.OsPath, move options: StaticOptions): http.Exchange needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/", 0u32)?
+        b.add(http.Method.Get, "/*path", 1u32)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let raw: [u8] = req.path()
+        let path: str = try {
+            http.text(raw, 0u64, raw.len())?
+        } catch {
+            std.Malformed { .. } => return http.Outcome.Reply(http.Response.status(404u16)),
+        }
+        let response: http.Response = static_file(root, path, req, options)
+        http.Outcome.Reply(response)
+    }
+}
