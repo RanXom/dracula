@@ -1,0 +1,549 @@
+/// Bounded form decoding for pure handlers: `application/x-www-form-urlencoded` via `pkg/http`
+/// and a strict in-memory `multipart/form-data` parser. Every input is already capped by
+/// `Config.max_body`; these helpers add field, part, header and file limits so no parse can grow
+/// beyond caller-configured bounds. Multipart uploads stay in memory (bounded by those limits)
+/// and never create temporary files. Signed cookies/crypto are out of scope.
+namespace dracula
+
+pub const MAX_FORM_NAME_BYTES: u64 = 256u64;
+pub const MAX_PART_NAME_BYTES: u64 = 256u64;
+pub const MAX_PART_FILENAME_BYTES: u64 = 255u64;
+pub const MAX_BOUNDARY_BYTES: u64 = 70u64;
+pub const MAX_MULTIPART_HEADER_PARAMS: u64 = 16u64;
+
+/// Limits for `application/x-www-form-urlencoded` decoding.
+@derive(Copy, Eq, Show)
+pub struct FormLimits {
+    pub max_fields: u64 = 128u64,
+    pub max_field_bytes: u64 = 16_384u64,
+    pub max_body_bytes: u64 = 1_048_576u64,
+}
+
+pub fn FormLimits.default() -> FormLimits {
+    FormLimits {}
+}
+
+/// Limits for `multipart/form-data` parsing. Every part and the whole body stay bounded.
+@derive(Copy, Eq, Show)
+pub struct MultipartLimits {
+    pub max_parts: u64 = 32u64,
+    pub max_headers: u64 = 16u64,
+    pub max_header_bytes: u64 = 4_096u64,
+    pub max_field_bytes: u64 = 16_384u64,
+    pub max_file_bytes: u64 = 1_048_576u64,
+    pub max_body_bytes: u64 = 1_048_576u64,
+    pub max_filename_bytes: u64 = MAX_PART_FILENAME_BYTES,
+}
+
+pub fn MultipartLimits.default() -> MultipartLimits {
+    MultipartLimits {}
+}
+
+/// Failure returned by [[Ctx.form]] / [[Ctx.multipart]]. Limits map to `413`, wrong media type
+/// to `415`, malformed syntax to `400`.
+@derive(Copy, Eq, Show)
+pub enum FormError {
+    WrongContentType,
+    InvalidUtf8,
+    TooManyFields,
+    FieldTooLarge,
+    BodyTooLarge,
+    InvalidBoundary,
+    MalformedMultipart,
+    TooManyParts,
+    HeadersTooLarge,
+    PartTooLarge,
+}
+
+pub fn FormError.message(e: FormError) -> str {
+    match e {
+        FormError.WrongContentType => "expected a form content type\n",
+        FormError.InvalidUtf8 => "form data is not valid UTF-8\n",
+        FormError.TooManyFields => "too many form fields\n",
+        FormError.FieldTooLarge => "form field exceeds the limit\n",
+        FormError.BodyTooLarge => "form body exceeds the limit\n",
+        FormError.InvalidBoundary => "invalid multipart boundary\n",
+        FormError.MalformedMultipart => "malformed multipart body\n",
+        FormError.TooManyParts => "too many multipart parts\n",
+        FormError.HeadersTooLarge => "multipart part headers exceed the limit\n",
+        FormError.PartTooLarge => "multipart part exceeds the limit\n",
+    }
+}
+
+impl ToStatus for FormError {
+    fn to_status(e: Self) -> u16 {
+        match e {
+            FormError.WrongContentType => 415u16,
+            FormError.TooManyFields | FormError.FieldTooLarge | FormError.BodyTooLarge
+            | FormError.TooManyParts | FormError.HeadersTooLarge | FormError.PartTooLarge => 413u16,
+            FormError.InvalidUtf8 | FormError.InvalidBoundary | FormError.MalformedMultipart => 400u16,
+        }
+    }
+}
+
+/// Owned decoded urlencoded fields with first-wins lookup.
+pub struct FormData {
+    priv pairs: Vec<(str, str)>,
+}
+
+pub fn FormData.len(f: FormData) -> u64 {
+    f.pairs.len()
+}
+
+pub fn FormData.is_empty(f: FormData) -> bool {
+    f.pairs.len() == 0u64
+}
+
+/// First value for `name`, or `None`. Duplicate keys keep insertion order.
+pub fn FormData.get(f: FormData, name: str) -> Option<str> {
+    for (key, value) in f.pairs {
+        if key == name { return Option.Some(value.clone()) }
+    }
+    Option.None
+}
+
+/// Every value for `name` in insertion order.
+pub fn FormData.get_all(f: FormData, name: str) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(2u64)
+    for (key, value) in f.pairs {
+        if key == name { out.push(value.clone()) }
+    }
+    out
+}
+
+/// One uploaded file part. Bytes stay in memory and are bounded by [[MultipartLimits]].
+pub struct UploadFile {
+    pub field: str,
+    pub filename: str,
+    pub content_type: str,
+    pub bytes: Vec<u8>,
+}
+
+pub fn UploadFile.len(f: UploadFile) -> u64 {
+    f.bytes.len()
+}
+
+/// Decoded multipart form: text fields plus uploaded file parts in wire order.
+pub struct MultipartForm {
+    priv fields: Vec<(str, str)>,
+    priv files: Vec<UploadFile>,
+}
+
+pub fn MultipartForm.len(f: MultipartForm) -> u64 {
+    f.fields.len() + f.files.len()
+}
+
+pub fn MultipartForm.field_count(f: MultipartForm) -> u64 {
+    f.fields.len()
+}
+
+pub fn MultipartForm.file_count(f: MultipartForm) -> u64 {
+    f.files.len()
+}
+
+pub fn MultipartForm.get(f: MultipartForm, name: str) -> Option<str> {
+    for (key, value) in f.fields {
+        if key == name { return Option.Some(value.clone()) }
+    }
+    Option.None
+}
+
+/// Borrows uploaded files in wire order; views live while `f` lives.
+pub fn MultipartForm.files(f: MultipartForm) -> [UploadFile] from { f } {
+    f.files.view_of()
+}
+
+priv fn media_type_before_semicolon(value: str) -> str {
+    let trimmed: str = std.text.trim(value)
+    match (try trimmed.find(";")) {
+        .Ok(at) => std.text.trim(trimmed[0..at]),
+        .Err(_) => trimmed,
+    }
+}
+
+priv fn content_type_is(value: str, expected: str) -> bool {
+    media_type_before_semicolon(value).eq_ignore_ascii_case(expected)
+}
+
+priv fn parse_param_segments(text: str) -> Option<Vec<str>> {
+    let out: Vec<str> = Vec.with_capacity(8u64)
+    let start: u64 = 0u64
+    let quoted: bool = false
+    let escaped: bool = false
+    let i: u64 = 0u64
+    while i < text.len {
+        let b: u8 = text.byte(i)
+        if escaped {
+            escaped = false
+        } else if quoted && b == '\\' {
+            escaped = true
+        } else if b == '"' {
+            quoted = !quoted
+        } else if !quoted && b == ';' {
+            if out.len() >= MAX_MULTIPART_HEADER_PARAMS { return Option.None }
+            out.push(text[start..i].clone())
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if quoted || escaped { return Option.None }
+    if out.len() >= MAX_MULTIPART_HEADER_PARAMS { return Option.None }
+    out.push(text[start..text.len].clone())
+    Option.Some(out)
+}
+
+priv fn unquote_param_value(value: str) -> Option<str> {
+    if value.len >= 2u64 && value.byte(0u64) == '"' {
+        if value.byte(value.len - 1u64) != '"' { return Option.None }
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(value.len)
+        let i: u64 = 1u64
+        let limit: u64 = value.len - 1u64
+        while i < limit {
+            let b: u8 = value.byte(i)
+            if b == '\\' {
+                i += 1u64
+                if i >= limit { return Option.None }
+                let next: u8 = value.byte(i)
+                if next < 0x20u8 || next == 0x7Fu8 { return Option.None }
+                if next == '"' || next == '\\' {
+                    out.push_byte(next)
+                } else {
+                    out.push_byte('\\')
+                    out.push_byte(next)
+                }
+            } else if b == '"' || b < 0x20u8 || b == 0x7Fu8 {
+                return Option.None
+            } else {
+                out.push_byte(b)
+            }
+            i += 1u64
+        }
+        let text: str = try {
+            std.bytes.to_str(out.view_of())?
+        } catch {
+            std.Malformed { .. } => return Option.None,
+        }
+        return Option.Some(text)
+    }
+    if value.len == 0u64 { return Option.None }
+    for i in 0..value.len {
+        let b: u8 = value.byte(i)
+        if b < 0x20u8 || b == 0x7Fu8 || b == '"' { return Option.None }
+    }
+    Option.Some(value.clone())
+}
+
+priv fn parse_param_pair(segment: str) -> Option<(str, str)> {
+    let trimmed: str = std.text.trim(segment)
+    let eq: u64 = match (try trimmed.find("=")) {
+        .Ok(at) => at,
+        .Err(_) => return Option.None,
+    }
+    let key: str = std.text.trim(trimmed[0..eq])
+    let value: str = std.text.trim(trimmed[eq + 1u64..])
+    if key.len == 0u64 || key.len > 64u64 { return Option.None }
+    for i in 0..key.len {
+        let b: u8 = key.byte(i)
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '*' || b == '.'
+        if !ok { return Option.None }
+    }
+    let parsed: str = unquote_param_value(value)?
+    Option.Some((key.clone(), parsed))
+}
+
+priv fn extract_boundary(content_type: str) -> Option<str> {
+    if !content_type_is(content_type, "multipart/form-data") { return Option.None }
+    let params: str = match (try std.text.trim(content_type).find(";")) {
+        .Ok(at) => std.text.trim(content_type)[at + 1u64..].clone(),
+        .Err(_) => return Option.None,
+    }
+    let segments: Vec<str> = parse_param_segments(params)?
+    let found: Option<str> = Option.None
+    for i in 0..segments.len() {
+        let seg: str = std.text.trim(segments[i])
+        if seg.len == 0u64 { continue }
+        let (key, value): (str, str) = parse_param_pair(seg)?
+        if key.eq_ignore_ascii_case("boundary") {
+            if found is Option.Some(_) { return Option.None }
+            if value.len == 0u64 || value.len > MAX_BOUNDARY_BYTES { return Option.None }
+            for j in 0..value.len {
+                let b: u8 = value.byte(j)
+                if b < 0x21u8 || b > 0x7Eu8 || b == '"' || b == '\\' { return Option.None }
+            }
+            found = Option.Some(value)
+        }
+    }
+    found
+}
+
+/// Decodes an `application/x-www-form-urlencoded` body under `limits`. The content type check is
+/// performed by [[Ctx.form]]; this pure function parses bytes directly for tests and effectful
+/// layers.
+pub fn parse_form_body(body: str, limits: FormLimits = FormLimits.default()) -> FormData fails { FormError } {
+    if body.len > limits.max_body_bytes { fail FormError.BodyTooLarge }
+    let raw: Vec<(str, str)> = http.Form.parse(body)
+    if raw.len() > limits.max_fields { fail FormError.TooManyFields }
+    let pairs: Vec<(str, str)> = Vec.with_capacity(raw.len())
+    for (key, value) in raw {
+        if key.len > limits.max_field_bytes || value.len > limits.max_field_bytes {
+            fail FormError.FieldTooLarge
+        }
+        pairs.push((key.clone(), value.clone()))
+    }
+    FormData { pairs }
+}
+
+/// Decodes the request body as `application/x-www-form-urlencoded`. Wrong media type,
+/// invalid UTF-8, over-limit fields/bodies fail with [[FormError]] (mapped by `ToStatus`).
+pub fn Ctx.form<S: std.Portable>(
+    c: Ctx<S>,
+    limits: FormLimits = FormLimits.default(),
+) -> FormData fails { FormError } {
+    let content_type: str = c.header("Content-Type") ?? fail FormError.WrongContentType
+    if !content_type_is(content_type, "application/x-www-form-urlencoded") {
+        fail FormError.WrongContentType
+    }
+    let text: str = c.body_text() ?? fail FormError.InvalidUtf8
+    parse_form_body(text, limits)?
+}
+
+priv fn valid_header_name(name: str) -> bool {
+    if name.len == 0u64 || name.len > 128u64 { return false }
+    for i in 0..name.len {
+        let b: u8 = name.byte(i)
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\''
+            || b == '*' || b == '+' || b == '-' || b == '.' || b == '^' || b == '_' || b == '`' || b == '|' || b == '~'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn valid_header_value(value: str) -> bool {
+    if value.len > 1024u64 { return false }
+    for i in 0..value.len {
+        let b: u8 = value.byte(i)
+        if (b < 0x20u8 && b != '\t') || b == 0x7Fu8 { return false }
+    }
+    true
+}
+
+priv fn valid_part_name(name: str, max_bytes: u64) -> bool {
+    if name.len == 0u64 || name.len > max_bytes { return false }
+    for i in 0..name.len {
+        let b: u8 = name.byte(i)
+        if b < 0x20u8 || b == 0x7Fu8 { return false }
+    }
+    true
+}
+
+priv fn valid_filename(name: str, max_bytes: u64) -> bool {
+    if name.len > max_bytes { return false }
+    for i in 0..name.len {
+        let b: u8 = name.byte(i)
+        if b < 0x20u8 || b == 0x7Fu8 || b == '/' || b == '\\' { return false }
+    }
+    true
+}
+
+priv struct PartHeaders {
+    priv name: str,
+    priv filename: Option<str>,
+    priv content_type: Option<str>,
+}
+
+priv fn parse_disposition(value: str, limits: MultipartLimits) -> Option<PartHeaders> {
+    let segments: Vec<str> = parse_param_segments(value)?
+    if segments.len() == 0u64 || segments.len() > MAX_MULTIPART_HEADER_PARAMS { return Option.None }
+    let kind: str = std.text.trim(segments[0])
+    if !kind.eq_ignore_ascii_case("form-data") { return Option.None }
+    let name: Option<str> = Option.None
+    let filename: Option<str> = Option.None
+    for i in 1..segments.len() {
+        let seg: str = std.text.trim(segments[i])
+        if seg.len == 0u64 { continue }
+        let (key, val): (str, str) = parse_param_pair(seg)?
+        if key.eq_ignore_ascii_case("name") {
+            if name is Option.Some(_) || !valid_part_name(val, MAX_PART_NAME_BYTES) { return Option.None }
+            name = Option.Some(val)
+        } else if key.eq_ignore_ascii_case("filename") {
+            if filename is Option.Some(_) || !valid_filename(val, limits.max_filename_bytes) { return Option.None }
+            filename = Option.Some(val)
+        }
+    }
+    let field: str = match name {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    Option.Some(PartHeaders { name: field, filename, content_type: Option.None })
+}
+
+priv fn parse_part_headers(raw: [u8], limits: MultipartLimits) -> Option<PartHeaders> {
+    if raw.len == 0u64 || raw.len > limits.max_header_bytes { return Option.None }
+    let text: str = try { std.bytes.to_str(raw)? } catch { std.Malformed { .. } => return Option.None }
+    let disp: Option<PartHeaders> = Option.None
+    let content_type: Option<str> = Option.None
+    let count: u64 = 0u64
+    let at: u64 = 0u64
+    while at < text.len {
+        let rel: u64 = std.bytes.find(text, at, text.len, b"\r\n")
+        let end: u64 = if rel >= text.len { text.len } else { rel }
+        if end == at { return Option.None }
+        let line: str = text[at..end]
+        if line.byte(0u64) == ' ' || line.byte(0u64) == '\t' { return Option.None }
+        count += 1u64
+        if count > limits.max_headers { return Option.None }
+        let colon: u64 = match (try line.find(":")) {
+            .Ok(v) => v,
+            .Err(_) => return Option.None,
+        }
+        let name: str = line[0u64..colon]
+        if !valid_header_name(name) { return Option.None }
+        let value: str = std.text.trim(line[colon + 1u64..])
+        if !valid_header_value(value) { return Option.None }
+        if name.eq_ignore_ascii_case("Content-Disposition") {
+            if disp is Option.Some(_) { return Option.None }
+            let parsed: Option<PartHeaders> = parse_disposition(value, limits)
+            if parsed is Option.None { return Option.None }
+            disp = parsed
+        } else if name.eq_ignore_ascii_case("Content-Type") {
+            if content_type is Option.Some(_) { return Option.None }
+            content_type = Option.Some(value.clone())
+        }
+        at = if rel >= text.len { text.len } else { rel + 2u64 }
+    }
+    match disp {
+        Option.Some(d) => {
+            let ct: Option<str> = content_type
+            Option.Some(PartHeaders { name: d.name, filename: d.filename, content_type: ct })
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn header_line_count(raw: [u8]) -> u64 {
+    let lines: u64 = 1u64
+    let at: u64 = 0u64
+    while at < raw.len() {
+        let rel: u64 = std.bytes.find(raw, at, raw.len(), b"\r\n")
+        if rel >= raw.len() { break }
+        lines += 1u64
+        at = rel + 2u64
+    }
+    lines
+}
+
+priv fn part_content_bytes(raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(raw.len())
+    let i: u64 = 0u64
+    while i < raw.len {
+        out.push(raw[i])
+        i += 1u64
+    }
+    out
+}
+
+/// Parses a `multipart/form-data` body with an explicit `boundary` under strict header, part and
+/// byte caps. It never creates temp files; accepted uploads are bounded in-memory copies.
+pub fn parse_multipart_body(
+    body: [u8],
+    boundary: str,
+    limits: MultipartLimits = MultipartLimits.default(),
+) -> MultipartForm fails { FormError } {
+    if boundary.len == 0u64 || boundary.len > MAX_BOUNDARY_BYTES { fail FormError.InvalidBoundary }
+    if body.len > limits.max_body_bytes { fail FormError.BodyTooLarge }
+    let fields: Vec<(str, str)> = Vec.with_capacity(4u64)
+    let files: Vec<UploadFile> = Vec.with_capacity(2u64)
+    let marker_text: str = "--${boundary}"
+    let marker_vec: Vec<u8> = std.bytes.of_str(marker_text)
+    let marker: [u8] = marker_vec.view_of()
+    if body.len < marker.len() || std.bytes.find(body, 0u64, marker.len(), marker) != 0u64 {
+        fail FormError.MalformedMultipart
+    }
+    let delim_text: str = "\r\n--${boundary}"
+    let delim_vec: Vec<u8> = std.bytes.of_str(delim_text)
+    let delim: [u8] = delim_vec.view_of()
+    let sep: [u8] = b"\r\n\r\n"
+    let at: u64 = marker.len()
+    if at + 2u64 <= body.len && body[at] == '-' && body[at + 1u64] == '-' {
+        at += 2u64
+        if at != body.len && !(at + 2u64 == body.len && body[at] == '\r' && body[at + 1u64] == '\n') {
+            fail FormError.MalformedMultipart
+        }
+        return MultipartForm { fields, files }
+    }
+    if at + 2u64 > body.len || body[at] != '\r' || body[at + 1u64] != '\n' {
+        fail FormError.MalformedMultipart
+    }
+    at += 2u64
+    let parts: u64 = 0u64
+    loop {
+        parts += 1u64
+        if parts > limits.max_parts { fail FormError.TooManyParts }
+        let hdr_end: u64 = std.bytes.find(body, at, body.len, sep)
+        if hdr_end >= body.len { fail FormError.MalformedMultipart }
+        if hdr_end - at > limits.max_header_bytes { fail FormError.HeadersTooLarge }
+        if header_line_count(body[at..hdr_end]) > limits.max_headers { fail FormError.HeadersTooLarge }
+        let headers: PartHeaders = match parse_part_headers(body[at..hdr_end], limits) {
+            .Some(v) => v,
+            .None => fail FormError.MalformedMultipart,
+        }
+        let content_start: u64 = hdr_end + 4u64
+        let next: u64 = std.bytes.find(body, content_start, body.len, delim)
+        if next >= body.len { fail FormError.MalformedMultipart }
+        let content_len: u64 = next - content_start
+        match headers.filename {
+            Option.Some(fname) => {
+                if content_len > limits.max_file_bytes { fail FormError.PartTooLarge }
+                let bytes: Vec<u8> = part_content_bytes(body[content_start..next])
+                let ct: str = headers.content_type ?? "application/octet-stream"
+                files.push(UploadFile { field: headers.name, filename: fname, content_type: ct, bytes: bytes })
+            },
+            Option.None => {
+                if content_len > limits.max_field_bytes { fail FormError.PartTooLarge }
+                let text: str = try {
+                    std.bytes.to_str(body[content_start..next])?
+                } catch {
+                    std.Malformed { .. } => fail FormError.InvalidUtf8,
+                }
+                fields.push((headers.name, text))
+            },
+        }
+        let after: u64 = next + delim.len()
+        if after + 2u64 > body.len { fail FormError.MalformedMultipart }
+        if body[after] == '-' && body[after + 1u64] == '-' {
+            let done: u64 = after + 2u64
+            if done != body.len && !(done + 2u64 == body.len && body[done] == '\r' && body[done + 1u64] == '\n') {
+                fail FormError.MalformedMultipart
+            }
+            break
+        }
+        if body[after] != '\r' || body[after + 1u64] != '\n' {
+            fail FormError.MalformedMultipart
+        }
+        at = after + 2u64
+    }
+    MultipartForm { fields, files }
+}
+
+/// Validates the `multipart/form-data` `Content-Type` and returns its boundary parameter
+/// (1..70 visible ASCII bytes, no quotes/backslash, no duplicates), or `None`.
+pub fn multipart_boundary(content_type: str) -> Option<str> {
+    extract_boundary(content_type)
+}
+
+/// Parses a `multipart/form-data` request body under `limits`. The `Content-Type` boundary is
+/// validated (1..70 visible ASCII bytes, no quotes/backslash, no duplicates); malformed headers,
+/// boundaries, parts and over-limit bodies/files fail with [[FormError]]. Pure handlers use
+/// [[Ctx.multipart]]; effectful layers call [[multipart_boundary]] + [[parse_multipart_body]].
+pub fn Ctx.multipart<S: std.Portable>(
+    c: Ctx<S>,
+    limits: MultipartLimits = MultipartLimits.default(),
+) -> MultipartForm fails { FormError } {
+    let content_type: str = c.header("Content-Type") ?? fail FormError.WrongContentType
+    if !content_type_is(content_type, "multipart/form-data") { fail FormError.WrongContentType }
+    let boundary: str = multipart_boundary(content_type) ?? fail FormError.InvalidBoundary
+    let body: [u8] = c.body_bytes()
+    parse_multipart_body(body, boundary, limits)?
+}

@@ -1,0 +1,192 @@
+namespace dracula
+
+priv fn form_handler(mut c: Ctx<()>) {
+    let data: Result<FormData, FormError> = try c.form()
+    match data {
+        .Ok(f) => {
+            let a: str = f.get("a") ?? "-"
+            let b: str = f.get("b") ?? "-"
+            let all: Vec<str> = f.get_all("b")
+            let extra: str = if all.len() == 2u64 { "two" } else { "bad" }
+            c.text(200u16, "a=$a first=$b $extra count=${f.len()}\n")
+        },
+        .Err(e) => c.text(status_of<FormError>(e), e.message()),
+    }
+}
+
+priv fn form_limits_handler(mut c: Ctx<()>) {
+    let data: Result<FormData, FormError> = try c.form(FormLimits { max_fields: 2u64, max_field_bytes: 4u64, max_body_bytes: 64u64 })
+    match data {
+        .Ok(_) => c.text(200u16, "ok\n"),
+        .Err(e) => c.text(status_of<FormError>(e), e.message()),
+    }
+}
+
+priv fn multipart_handler(mut c: Ctx<()>) {
+    let data: Result<MultipartForm, FormError> = try c.multipart()
+    match data {
+        .Ok(form) => {
+            let title: str = form.get("title") ?? "-"
+            let files: [UploadFile] = form.files()
+            let fname: str = if files.len() > 0u64 { files[0].filename.clone() } else { "-" }
+            let fbody: str = if files.len() > 0u64 {
+                match (try std.bytes.to_str(files[0].bytes.view_of())) {
+                    .Ok(v) => v,
+                    .Err(_) => "<bad>",
+                }
+            } else { "-" }
+            let ftype: str = if files.len() > 0u64 { files[0].content_type.clone() } else { "-" }
+            c.text(200u16, "title=$title files=${files.len()} name=$fname type=$ftype body=$fbody\n")
+        },
+        .Err(e) => c.text(status_of<FormError>(e), e.message()),
+    }
+}
+
+priv fn multipart_limits_handler(mut c: Ctx<()>) {
+    let data: Result<MultipartForm, FormError> = try c.multipart(MultipartLimits {
+        max_parts: 2u64,
+        max_headers: 4u64,
+        max_header_bytes: 128u64,
+        max_field_bytes: 4u64,
+        max_file_bytes: 4u64,
+        max_body_bytes: 256u64,
+        max_filename_bytes: 8u64,
+    })
+    match data {
+        .Ok(_) => c.text(200u16, "ok\n"),
+        .Err(e) => c.text(status_of<FormError>(e), e.message()),
+    }
+}
+
+test "Ctx.form decodes urlencoded bodies with first-wins lookup and raw malformed escapes" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.post("/form", form_handler)
+    let res = app.call(.Post, "/form", "Content-Type: application/x-www-form-urlencoded\r\n", "a=1&b=hello+world&b=two&flag&empty=")?
+    assert res.status() == 200u16
+    assert res.text() == "a=1 first=hello world two count=5\n"
+    let bad = app.call(.Post, "/form", "Content-Type: application/x-www-form-urlencoded\r\n", "a=%ZZ&b=%2f")?
+    assert bad.text() == "a=%ZZ first=/ bad count=2\n"
+    let missing = app.call(.Post, "/form", "", "a=1")?
+    assert missing.status() == 415u16
+    let wrong = app.call(.Post, "/form", "Content-Type: application/json\r\n", "a=1")?
+    assert wrong.status() == 415u16
+    let charset = app.call(.Post, "/form", "Content-Type: Application/X-WWW-Form-Urlencoded; charset=utf-8\r\n", "a=ok")?
+    assert charset.status() == 200u16 && charset.text() == "a=ok first=- bad count=1\n"
+}
+
+test "Ctx.form enforces field count, field size and body caps" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.post("/form", form_limits_handler)
+    let hdr = "Content-Type: application/x-www-form-urlencoded\r\n"
+    assert (app.call(.Post, "/form", hdr, "a=1&b=2")?).status() == 200u16
+    let too_many = app.call(.Post, "/form", hdr, "a=1&b=2&c=3")?
+    assert too_many.status() == 413u16 && too_many.text().contains("too many")
+    let ok = app.call(.Post, "/form", hdr, "a=1234&b=xyzw")?
+    assert ok.status() == 200u16
+    let big = app.call(.Post, "/form", hdr, "a=12345")?
+    assert big.status() == 413u16 && big.text().contains("field exceeds")
+    let body = "a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10&k=11&l=12&m=13&n=14&o=15&p=16&q=17&r=18&s=19&t=20&u=21"
+    let too_big = app.call(.Post, "/form", hdr, body)?
+    assert too_big.status() == 413u16
+}
+
+test "Ctx.multipart decodes fields and files with content type and RFC 5987-like ignored params" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.post("/upload", multipart_handler)
+    let body = "--abc\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHello\r\n--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\nline1\r\nline2\r\n--abc--\r\n"
+    let res = app.call(.Post, "/upload", "Content-Type: multipart/form-data; boundary=abc\r\n", body)?
+    assert res.status() == 200u16
+    assert res.text() == "title=Hello files=1 name=note.txt type=text/plain body=line1\r\nline2\n"
+    let upper = app.call(.Post, "/upload", "Content-Type: Multipart/Form-Data; CHARSET=utf-8; boundary=\"abc\"\r\n", body)?
+    assert upper.status() == 200u16 && upper.text() == "title=Hello files=1 name=note.txt type=text/plain body=line1\r\nline2\n"
+    let empty_file = app.call(.Post, "/upload", "Content-Type: multipart/form-data; boundary=abc\r\n", "--abc\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"\r\n\r\n\r\n--abc--\r\n")?
+    assert empty_file.text() == "title=- files=1 name= type=application/octet-stream body=\n"
+    let empty_form = app.call(.Post, "/upload", "Content-Type: multipart/form-data; boundary=abc\r\n", "--abc--\r\n")?
+    assert empty_form.text() == "title=- files=0 name=- type=- body=-\n"
+}
+
+test "Ctx.multipart rejects malformed boundaries, headers, parts and limits" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.post("/upload", multipart_handler)
+    app.post("/limits", multipart_limits_handler)
+    let good = "--abc\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n--abc--\r\n"
+    let ct = "Content-Type: multipart/form-data; boundary=abc\r\n"
+    assert (app.call(.Post, "/upload", "", good)?.status()) == 415u16
+    assert (app.call(.Post, "/upload", "Content-Type: multipart/form-data\r\n", good)?.status()) == 400u16
+    assert (app.call(.Post, "/upload", "Content-Type: multipart/form-data; boundary=\r\n", good)?.status()) == 400u16
+    assert (app.call(.Post, "/upload", "Content-Type: multipart/form-data; boundary=\"a\\\"b\"\r\n", good)?.status()) == 400u16
+    assert (app.call(.Post, "/upload", ct, good.replace("--abc", "--abd"))?.status()) == 400u16
+    let folded = "--abc\r\nContent-Disposition: form-data;\r\n name=\"title\"\r\n\r\nHi\r\n--abc--\r\n"
+    assert (app.call(.Post, "/upload", ct, folded)?.status()) == 400u16
+    let injected = "--abc\r\nContent-Disposition: form-data; name=\"f\"; filename=\"bad\r\nX-Evil: 1\"\r\nContent-Type: text/plain\r\n\r\nx\r\n--abc--\r\n"
+    let inj = app.call(.Post, "/upload", ct, injected)?
+    assert inj.status() == 400u16
+    assert inj.header("X-Evil") is .None
+    let traversal = "--abc\r\nContent-Disposition: form-data; name=\"f\"; filename=\"../evil.txt\"\r\n\r\nx\r\n--abc--\r\n"
+    assert (app.call(.Post, "/upload", ct, traversal)?.status()) == 400u16
+    let backslash = "--abc\r\nContent-Disposition: form-data; name=\"f\"; filename=\"..\\\\evil.txt\"\r\n\r\nx\r\n--abc--\r\n"
+    assert (app.call(.Post, "/upload", ct, backslash)?.status()) == 400u16
+    let no_disp = "--abc\r\nContent-Type: text/plain\r\n\r\nHi\r\n--abc--\r\n"
+    assert (app.call(.Post, "/upload", ct, no_disp)?.status()) == 400u16
+    let missing_close = "--abc\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n"
+    assert (app.call(.Post, "/upload", ct, missing_close)?.status()) == 400u16
+    let too_many = "--abc\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--abc\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n2\r\n--abc\r\nContent-Disposition: form-data; name=\"c\"\r\n\r\n3\r\n--abc--\r\n"
+    let tm = app.call(.Post, "/limits", ct, too_many)?
+    assert tm.status() == 413u16 && tm.text().contains("too many multipart")
+    let big_file = "--abc\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\n12345\r\n--abc--\r\n"
+    let bf = app.call(.Post, "/limits", ct, big_file)?
+    assert bf.status() == 413u16 && bf.text().contains("part exceeds")
+    let big_field = "--abc\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n12345\r\n--abc--\r\n"
+    let bg = app.call(.Post, "/limits", ct, big_field)?
+    assert bg.status() == 413u16
+    let pad: str = std.text.repeat("x", 200u64)
+    let long_header = "--abc\r\nContent-Disposition: form-data; name=\"a\"\r\nX-Pad: $pad\r\n\r\n1\r\n--abc--\r\n"
+    let lh = app.call(.Post, "/limits", ct, long_header)?
+    assert lh.status() == 413u16
+    let long_name = "--abc\r\nContent-Disposition: form-data; name=\"a\"; filename=\"123456789\"\r\n\r\nx\r\n--abc--\r\n"
+    assert (app.call(.Post, "/limits", ct, long_name)?.status()) == 400u16
+    let too_many_headers = "--abc\r\nX-A: 1\r\nX-B: 2\r\nX-C: 3\r\nX-D: 4\r\nX-E: 5\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--abc--\r\n"
+    let mh = app.call(.Post, "/limits", ct, too_many_headers)?
+    assert mh.status() == 413u16
+}
+
+test "parse_multipart_body rejects invalid UTF-8 field bytes" {
+    let body: Vec<u8> = std.bytes.of_str("--abc\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n")
+    body.push(0xFFu8)
+    let tail: Vec<u8> = std.bytes.of_str("\r\n--abc--\r\n")
+    for b in tail { body.push(b) }
+    let err: bool = try {
+        let _ = parse_multipart_body(body.view_of(), "abc")?
+        false
+    } catch {
+        FormError.InvalidUtf8 => true,
+        FormError.MalformedMultipart => true,
+        FormError.WrongContentType | FormError.TooManyFields | FormError.FieldTooLarge
+        | FormError.BodyTooLarge | FormError.InvalidBoundary | FormError.TooManyParts
+        | FormError.HeadersTooLarge | FormError.PartTooLarge => false,
+    }
+    assert err
+}
+
+test "FormError maps to statuses used by handlers" {
+    assert status_of<FormError>(FormError.WrongContentType) == 415u16
+    assert status_of<FormError>(FormError.MalformedMultipart) == 400u16
+    assert status_of<FormError>(FormError.InvalidBoundary) == 400u16
+    assert status_of<FormError>(FormError.TooManyParts) == 413u16
+    assert status_of<FormError>(FormError.PartTooLarge) == 413u16
+}
+
+
+test "multipart_boundary validates content types for effectful layers" {
+    assert multipart_boundary("multipart/form-data; boundary=abc") is .Some(v) && v == "abc"
+    assert multipart_boundary("Multipart/Form-Data; charset=utf-8; boundary=\"a-b\"") is .Some(v) && v == "a-b"
+    assert multipart_boundary("multipart/form-data") is .None
+    assert multipart_boundary("application/json") is .None
+    assert multipart_boundary("multipart/form-data; boundary=abc; boundary=def") is .None
+    assert multipart_boundary("multipart/form-data; boundary=\"\"") is .None
+    assert multipart_boundary("multipart/form-data; boundary=a b") is .None
+}
