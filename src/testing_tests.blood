@@ -1,0 +1,186 @@
+namespace dracula
+
+@derive(Copy)
+priv struct TestingState {}
+
+priv fn te_multi_cookie(mut c: Ctx<TestingState>) {
+    let _ = c.add_header("Set-Cookie", "a=1; Path=/")
+    let _ = c.add_header("Set-Cookie", "b=2; Path=/")
+    c.text(200u16, "multi\n")
+}
+
+priv fn te_echo(mut c: Ctx<TestingState>) {
+    let sid: str = c.cookie("sid") ?? "-"
+    let bearer: str = c.bearer() ?? "-"
+    let tag: str = c.header("X-Tag") ?? "-"
+    let ctype: str = c.header("Content-Type") ?? "-"
+    let body: str = c.body_text() ?? ""
+    c.text(200u16, "sid=$sid bearer=$bearer tag=$tag ct=$ctype body=$body\n")
+}
+
+priv fn te_login(mut c: Ctx<TestingState>) {
+    let _ = c.set_cookie("sid", "abc")
+    c.text(200u16, "login\n")
+}
+
+priv fn te_me(mut c: Ctx<TestingState>) {
+    let sid: str = c.cookie("sid") ?? "none"
+    c.text(200u16, "sid=$sid\n")
+}
+
+priv fn te_logout(mut c: Ctx<TestingState>) {
+    let _ = c.clear_cookie("sid")
+    c.text(200u16, "logout\n")
+}
+
+priv fn te_many(mut c: Ctx<TestingState>) {
+    for i in 0..70u64 {
+        let name: str = "c$i"
+        let _ = c.set_cookie(name, "v")
+    }
+    c.text(200u16, "many\n")
+}
+
+priv fn te_ping(mut c: Ctx<TestingState>) {
+    c.text(200u16, "pong\n")
+}
+
+test "TestResponse.headers returns repeated header values and assertions work" {
+    let app = App.new(TestingState {})
+    defer App.close(move app)
+    app.get("/cookies", te_multi_cookie)
+    let res = app.call(.Get, "/cookies")?
+    let cookies: Vec<str> = res.headers("Set-Cookie")
+    assert cookies.len() == 2u64
+    assert cookies[0] == "a=1; Path=/"
+    assert cookies[1] == "b=2; Path=/"
+    let cts: Vec<str> = res.headers("content-type")
+    assert cts.len() == 1u64 && cts[0] == "text/plain"
+    assert res.headers("X-Missing").len() == 0u64
+    assert res.is_ok()
+    res.assert_status(200u16)
+    res.assert_text("multi\n")
+    res.assert_text_contains("mult")
+    res.assert_header("Content-Type", "text/plain")
+    res.assert_header_absent("X-Missing")
+}
+
+test "TestRequest builds headers, auth, cookies, JSON and form requests" {
+    let app = App.new(TestingState {})
+    defer App.close(move app)
+    app.get("/echo", te_echo)
+    app.post("/echo", te_echo)
+    let res = app.call_request(
+        TestRequest.get("/echo")
+            .header("X-Tag", "blue")
+            .cookie("a", "1")
+            .cookie("sid", "s1")
+            .bearer("tok"),
+    )?
+    assert res.status() == 200u16
+    assert res.text() == "sid=s1 bearer=tok tag=blue ct=- body=\n"
+    let json_res = app.call_request(TestRequest.post("/echo").json(42u64))?
+    assert json_res.text() == "sid=- bearer=- tag=- ct=application/json body=42\n"
+    let form_res = app.call_request(TestRequest.post("/echo").form_text("a=1&b=two"))?
+    assert form_res.text() == "sid=- bearer=- tag=- ct=application/x-www-form-urlencoded body=a=1&b=two\n"
+    let raw_res = app.call_request(TestRequest.post("/echo").body_bytes([104u8, 105u8]))?
+    assert raw_res.text().ends_with("body=hi\n")
+    let bad_header = app.call_request(TestRequest.get("/echo").header("Bad\r\nName", "x"))?
+    assert bad_header.status() == 400u16
+    let bad_cookie = app.call_request(TestRequest.get("/echo").cookie("sid", "a;b"))?
+    assert bad_cookie.status() == 400u16
+    let bad_target = app.call_request(TestRequest.get(""))?
+    assert bad_target.status() == 400u16
+    let bad_bearer = app.call_request(TestRequest.get("/echo").bearer("has space"))?
+    assert bad_bearer.status() == 400u16
+}
+
+test "TestSession replays Set-Cookie values and clears logged-out cookies" {
+    let app = App.new(TestingState {})
+    app.get("/login", te_login)
+    app.get("/me", te_me)
+    app.get("/logout", te_logout)
+    let session = TestSession.new(move app)
+    defer TestSession.close(move session)
+    let login = session.get("/login")?
+    assert login.status() == 200u16 && login.text() == "login\n"
+    assert session.cookie_count() == 1u64 && session.cookie("sid") == Option.Some("abc")
+    let me = session.get("/me")?
+    assert me.text() == "sid=abc\n"
+    let out = session.get("/logout")?
+    assert out.status() == 200u16
+    assert session.cookie_count() == 0u64 && session.cookie("sid") is Option.None
+    assert (session.get("/me")?).text() == "sid=none\n"
+}
+
+test "TestSession bounds stored cookies and supports JSON posts" {
+    let app = App.new(TestingState {})
+    app.get("/many", te_many)
+    app.post("/echo", te_echo)
+    let session = TestSession.new(move app)
+    defer TestSession.close(move session)
+    let many = session.get("/many")?
+    assert many.headers("Set-Cookie").len() == 70u64
+    assert session.cookie_count() == MAX_SESSION_COOKIES
+    assert session.cookie("c0") is Option.Some(_)
+    assert session.cookie("c63") is Option.Some(_)
+    assert session.cookie("c64") is Option.None
+    let posted = session.post_json("/echo", 7u64)?
+    assert posted.text().contains("ct=application/json body=7")
+}
+
+test "LogCapture.Memory captures structured fields, bounds records and clears" {
+    provide { LogCapture.Memory } {
+        std.Log.log(.Info, "test.target", "first", [std.log.Field.Str("k", "v"), std.log.Field.Uint("n", 42u64)])
+        std.Log.log(.Warn, "test.other", "second", [std.log.Field.Bool("flag", true)])
+        let records: Vec<LogRecord> = LogCapture.records()
+        assert LogCapture.count() == 2u64 && records.len() == 2u64
+        assert records[0].level is std.log.Level.Info
+        assert records[0].target == "test.target" && records[0].message == "first"
+        assert LogRecord.field_count(records[0]) == 2u64
+        assert LogRecord.field(records[0], "k") == Option.Some("v")
+        assert LogRecord.field(records[0], "n") == Option.Some("42")
+        assert records[1].level is std.log.Level.Warn
+        assert LogRecord.field(records[1], "flag") == Option.Some("true")
+        LogCapture.clear()
+        assert LogCapture.count() == 0u64 && LogCapture.records().len() == 0u64
+        for i in 0..300u64 {
+            std.Log.log(.Debug, "test.fill", "event", [std.log.Field.Uint("i", i)])
+        }
+        assert LogCapture.count() == MAX_CAPTURED_LOG_RECORDS
+        let all: Vec<LogRecord> = LogCapture.records()
+        assert all.len() == MAX_CAPTURED_LOG_RECORDS
+    }
+}
+
+@timeout(ms: 5000)
+test "socket_exchange sends raw requests and reads responses" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0u16)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let text: str = socket_exchange(port, "GET /ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+                assert text.contains("HTTP/1.1 200 OK") && text.ends_with("pong\n")
+                let raw: str = socket_exchange_bytes(port, std.bytes.of_str("GET /ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").view_of())?
+                assert raw.contains("HTTP/1.1 200 OK")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let app = App.new(TestingState {})
+            app.get("/ping", te_ping)
+            let outcome: str = try {
+                serve_on(listener, move app, Config { max_body: 1024u64 })?
+                "ok"
+            } catch {
+                BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } | BuildError.InvalidConfig { .. } => "build error",
+                std.sys.IoError { .. } => "io error",
+            }
+            let joined = std.tasks.Task.join<(), std.sys.IoError>(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
