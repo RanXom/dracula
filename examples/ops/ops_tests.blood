@@ -1,0 +1,25 @@
+namespace example.ops
+
+test "ops example routes count hits, echo body size and cap slow requests" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let first = app.call(.Get, "/")?
+    assert first.status() == 200u16 && first.text() == "ops 1\n"
+    let second = app.call(.Get, "/")?
+    assert second.text() == "ops 2\n"
+    let echoed = app.call(.Post, "/echo", "", "hello")?
+    assert echoed.status() == 200u16 && echoed.text() == "echo 5\n"
+    let anonymous = app.call(.Get, "/whoami")?
+    assert anonymous.text() == "rid= ip=none proto=none host=none\n"
+    let slow_timeout = app.call(.Get, "/slow_timeout")?
+    assert slow_timeout.status() == 504u16 && slow_timeout.text() == "Gateway Timeout\n"
+}
+
+test "file health always lives and follows the readiness marker" {
+    provide { std.sys.MemFs, FileHealth } {
+        assert dracula.HealthCheck.check(.Live) is .Healthy
+        assert dracula.HealthCheck.check(.Ready) is .Unhealthy
+        std.sys.Fs.write(READY_MARKER, std.bytes.of_str("ready"))?
+        assert dracula.HealthCheck.check(.Ready) is .Healthy
+    }
+}
