@@ -140,3 +140,21 @@ test "named routes reverse to notes paths" {
     assert app.url("notes.update", ["a b"]) == .Some("/notes/a%20b")
     assert app.url("notes.missing", []) is .None
 }
+
+
+test "notes OpenAPI document agrees with a hand-written endpoint table" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let manual: Vec<http.Endpoint> = [
+        http.route_summary(http.Method.Get, "/notes", "List notes"),
+        http.route_summary(http.Method.Post, "/notes", "Create a note").with_status(201u16),
+        http.route_summary(http.Method.Get, "/notes/{id}", "Fetch a note"),
+        http.route_summary(http.Method.Put, "/notes/{id}", "Update a note"),
+        http.route_summary(http.Method.Delete, "/notes/{id}", "Delete a note").with_status(204u16),
+    ]
+    let generated: str = app.openapi()
+    assert generated == http.openapi(manual)
+    assert generated.contains("\"/notes/{id}\"")
+    assert generated.contains("\"204\"")
+    assert generated.contains("\"Create a note\"")
+}

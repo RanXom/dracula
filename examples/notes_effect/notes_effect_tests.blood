@@ -131,3 +131,40 @@ test "wrapped effectful middleware layer runs before routes" {
         assert unknown.status() == 404
     }
 }
+
+test "typed notes client round-trips through Call.Loopback" {
+    provide { NoteStoreMem, NotesApiLive, NotesApi.Http.App } {
+        provide { http.Call.Loopback } {
+            let client = NotesApi.Http.Client { base: "http://local" }
+            let empty: Vec<Note> = client.list()?
+            assert empty.len() == 0u64
+            let made: Note = client.add(NewNote { text: "typed" })?
+            assert made.id == 1u64 && made.text == "typed"
+            let fetched: Note = client.get(made.id)?
+            assert fetched.id == 1u64 && fetched.text == "typed"
+            let all: Vec<Note> = client.list()?
+            assert all.len() == 1u64 && all[0].text == "typed"
+        }
+    }
+}
+
+test "generated NotesApi contract agrees with a hand-written route table" {
+    let contract: http.ApiContract = NotesApi.Http.contract()
+    assert contract.endpoints.len() == 3u64
+    let manual: Vec<http.Endpoint> = [
+        http.get_route("/notes"),
+        http.get_route("/notes/{id}"),
+        http.post_route("/notes").with_status(201u16),
+    ]
+    let generated: str = contract.openapi()
+    assert generated == http.openapi(manual)
+    assert generated.contains("\"/notes\"")
+    assert generated.contains("\"/notes/{id}\"")
+    assert generated.contains("\"201\"")
+}
+
+test "generated typed URL builder matches the route patterns" {
+    let urls = NotesApi.Http.Url {}
+    assert urls.list() == "/notes"
+    assert urls.get(7u64) == "/notes/7"
+}
