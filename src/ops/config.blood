@@ -1,0 +1,163 @@
+/// Operations server configuration, startup validation and reloadable runtime policy.
+namespace dracula
+
+pub const MAX_OPS_SETTINGS_BYTES: u64 = 4_096u64
+pub const MAX_OPS_SETTINGS_LINES: u64 = 32u64
+pub const MAX_FORWARDED_HOPS: u64 = 8u64
+
+/// Startup-only settings for `serve_ops` / `serve_ops_on`.
+pub struct OpsConfig {
+    /// How often `/healthz` and `/readyz` checks refresh outside request handling (10 ms..60 s).
+    pub health_interval_ms: u64 = 250u64,
+    /// Optional `key=value` policy file read at startup and re-read on SIGHUP.
+    pub settings_path: Option<str> = Option.None,
+}
+
+pub fn OpsConfig.default() -> OpsConfig {
+    OpsConfig {}
+}
+
+/// Validates operations server settings before binding.
+pub fn OpsConfig.validate(cfg: OpsConfig) -> () fails { BuildError } {
+    if cfg.health_interval_ms < 10u64 || cfg.health_interval_ms > 60_000u64 {
+        fail BuildError.InvalidConfig { message: "ops health_interval_ms must be between 10 and 60000" }
+    }
+    match cfg.settings_path {
+        .Some(path) => {
+            if path.len == 0u64 || path.len > 1024u64 {
+                fail BuildError.InvalidConfig { message: "ops settings_path must be 1..1024 bytes" }
+            }
+            for i in 0..path.len {
+                let b: u8 = path.byte(i)
+                if b < 32u8 || b == 127u8 {
+                    fail BuildError.InvalidConfig { message: "ops settings_path must not contain control bytes" }
+                }
+            }
+        },
+        .None => (),
+    }
+}
+
+/// Safely reloadable policy settings; startup fields such as bind address, listener limits,
+/// health interval and file path stay fixed until restart.
+@derive(Copy, Eq, Show)
+pub struct OpsRuntime {
+    /// Emit one structured `std.Log` event per request through the access-log queue.
+    pub access_log: bool = true,
+    /// Assign/echo `X-Request-Id` and expose it as `Ctx.request_id()`.
+    pub request_id: bool = true,
+    /// Record request/status/latency metrics; disabling stops recording new events.
+    pub metrics: bool = true,
+    /// Number of trusted proxy hops for `Forwarded`/`X-Forwarded-*` trust; `0` ignores them.
+    pub trusted_forwarded_hops: u64 = 0u64,
+}
+
+pub fn OpsRuntime.default() -> OpsRuntime {
+    OpsRuntime {}
+}
+
+/// Validates reloadable runtime policy values.
+pub fn OpsRuntime.validate(rt: OpsRuntime) -> () fails { BuildError } {
+    if rt.trusted_forwarded_hops > MAX_FORWARDED_HOPS {
+        fail BuildError.InvalidConfig { message: "trusted_forwarded_hops must be at most $MAX_FORWARDED_HOPS" }
+    }
+}
+
+priv fn parse_ops_bool(value: str) -> bool fails { BuildError } {
+    if value == "true" { return true }
+    if value == "false" { return false }
+    fail BuildError.InvalidConfig { message: "settings boolean must be true or false" }
+}
+
+/// Parses the reloadable `key=value` policy text. Unknown keys, duplicates and invalid values
+/// are rejected; comments start with `#` and blank lines are ignored.
+pub fn parse_ops_settings(text: str) -> OpsRuntime fails { BuildError } {
+    if text.len > MAX_OPS_SETTINGS_BYTES {
+        fail BuildError.InvalidConfig { message: "settings file exceeds $MAX_OPS_SETTINGS_BYTES bytes" }
+    }
+    let lines: Vec<str> = text.lines()
+    if lines.len() > MAX_OPS_SETTINGS_LINES {
+        fail BuildError.InvalidConfig { message: "settings file exceeds $MAX_OPS_SETTINGS_LINES lines" }
+    }
+    let rt = OpsRuntime.default()
+    let seen_access: bool = false
+    let seen_request: bool = false
+    let seen_metrics: bool = false
+    let seen_hops: bool = false
+    for i in 0..lines.len() {
+        let raw: str = std.text.trim(lines[i])
+        if raw.len == 0u64 || raw.starts_with("#") { continue }
+        let found: Result<u64, std.NotFound> = try raw.find("=")
+        let eq: u64 = match found {
+            .Ok(v) => v,
+            .Err(_) => fail BuildError.InvalidConfig { message: "settings line missing '='" },
+        }
+        let key: str = std.text.trim(raw[0..eq])
+        let value: str = std.text.trim(raw[eq + 1u64..])
+        if key == "access_log" {
+            if seen_access { fail BuildError.InvalidConfig { message: "duplicate settings key access_log" } }
+            seen_access = true
+            rt.access_log = parse_ops_bool(value)?
+        } else if key == "request_id" {
+            if seen_request { fail BuildError.InvalidConfig { message: "duplicate settings key request_id" } }
+            seen_request = true
+            rt.request_id = parse_ops_bool(value)?
+        } else if key == "metrics" {
+            if seen_metrics { fail BuildError.InvalidConfig { message: "duplicate settings key metrics" } }
+            seen_metrics = true
+            rt.metrics = parse_ops_bool(value)?
+        } else if key == "trusted_forwarded_hops" {
+            if seen_hops { fail BuildError.InvalidConfig { message: "duplicate settings key trusted_forwarded_hops" } }
+            seen_hops = true
+            match parse_u64_opt(value) {
+                .Some(v) => {
+                    if v > MAX_FORWARDED_HOPS {
+                        fail BuildError.InvalidConfig { message: "trusted_forwarded_hops must be at most $MAX_FORWARDED_HOPS" }
+                    }
+                    rt.trusted_forwarded_hops = v
+                },
+                .None => fail BuildError.InvalidConfig { message: "trusted_forwarded_hops must be a decimal byte count" },
+            }
+        } else {
+            fail BuildError.InvalidConfig { message: "unknown settings key" }
+        }
+    }
+    rt.validate()?
+    rt
+}
+
+/// Reads a bounded operations settings file through `std.sys.Fs` and parses it.
+pub fn load_ops_settings(path: str) -> OpsRuntime needs { std.sys.Fs } fails { BuildError } {
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    } catch {
+        std.sys.IoError { .. } => fail BuildError.InvalidConfig { message: "ops settings file cannot be opened" },
+    }
+    defer std.sys.Fs.close(move fd) ?? ()
+    let size: u64 = try {
+        std.sys.Fs.size(fd)?
+    } catch {
+        std.sys.IoError { .. } => fail BuildError.InvalidConfig { message: "ops settings file cannot be read" },
+    }
+    if size > MAX_OPS_SETTINGS_BYTES {
+        fail BuildError.InvalidConfig { message: "settings file exceeds $MAX_OPS_SETTINGS_BYTES bytes" }
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(size)
+    loop {
+        let got: u64 = try {
+            std.sys.Fs.read_some(fd, mut buf)?
+        } catch {
+            std.sys.IoError { .. } => fail BuildError.InvalidConfig { message: "ops settings file cannot be read" },
+        }
+        if got == 0u64 { break }
+        if buf.len() > MAX_OPS_SETTINGS_BYTES {
+            fail BuildError.InvalidConfig { message: "settings file exceeds $MAX_OPS_SETTINGS_BYTES bytes" }
+        }
+    }
+    let text: str = try {
+        std.bytes.to_str(buf.view_of())?
+    } catch {
+        std.Malformed { .. } => fail BuildError.InvalidConfig { message: "ops settings file is not valid UTF-8" },
+    }
+    parse_ops_settings(text)?
+}

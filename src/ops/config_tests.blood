@@ -1,0 +1,99 @@
+namespace dracula
+
+test "OpsConfig defaults and validation bounds" {
+    let cfg = OpsConfig.default()
+    assert cfg.health_interval_ms == 250u64
+    assert cfg.settings_path is .None
+    cfg.validate()?
+    let ok = OpsConfig { health_interval_ms: 10u64, settings_path: Option.Some("ops.conf") }
+    ok.validate()?
+    for bad in [OpsConfig { health_interval_ms: 9u64 }, OpsConfig { health_interval_ms: 60_001u64 }, OpsConfig { settings_path: Option.Some("") }] {
+        let rejected: bool = try {
+            bad.validate()?
+            false
+        } catch {
+            BuildError.InvalidConfig { .. } => true,
+            BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } => false,
+        }
+        assert rejected
+    }
+}
+
+test "OpsRuntime validates trusted hop bound" {
+    let rt = OpsRuntime.default()
+    assert rt.access_log && rt.request_id && rt.metrics
+    assert rt.trusted_forwarded_hops == 0u64
+    rt.validate()?
+    OpsRuntime { trusted_forwarded_hops: MAX_FORWARDED_HOPS }.validate()?
+    let bad: bool = try {
+        OpsRuntime { trusted_forwarded_hops: MAX_FORWARDED_HOPS + 1u64 }.validate()?
+        false
+    } catch {
+        BuildError.InvalidConfig { .. } => true,
+        BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } => false,
+    }
+    assert bad
+}
+
+test "parse_ops_settings accepts comments, blanks and all keys" {
+    let text: str = "# policy\n\naccess_log=false\nrequest_id = false\nmetrics=false\ntrusted_forwarded_hops=3\n"
+    let rt: OpsRuntime = parse_ops_settings(text)?
+    assert !rt.access_log && !rt.request_id && !rt.metrics
+    assert rt.trusted_forwarded_hops == 3u64
+}
+
+test "parse_ops_settings rejects unknown, duplicate and malformed values" {
+    let bad_texts: [str; 6] = [
+        "unknown=true\n",
+        "access_log=true\naccess_log=false\n",
+        "access_log=yes\n",
+        "trusted_forwarded_hops=99\n",
+        "trusted_forwarded_hops=abc\n",
+        "access_log true\n",
+    ]
+    for txt in bad_texts {
+        let rejected: bool = try {
+            let _ = parse_ops_settings(txt)?
+            false
+        } catch {
+            BuildError.InvalidConfig { .. } => true,
+            BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } => false,
+        }
+        assert rejected
+    }
+    let huge: str = std.text.repeat("a", MAX_OPS_SETTINGS_BYTES + 1u64)
+    assert try {
+        let _ = parse_ops_settings(huge)?
+        false
+    } catch {
+        BuildError.InvalidConfig { .. } => true,
+        BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } => false,
+    }
+}
+
+test "load_ops_settings reads bounded files through Fs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/ops.conf", std.bytes.of_str("request_id=false\ntrusted_forwarded_hops=1\n"))?
+        let rt: OpsRuntime = load_ops_settings("/ops.conf")?
+        assert !rt.request_id
+        assert rt.trusted_forwarded_hops == 1u64
+        let missing: bool = try {
+            let _ = load_ops_settings("/missing.conf")?
+            false
+        } catch {
+            BuildError.InvalidConfig { .. } => true,
+            BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } => false,
+        }
+        assert missing
+        let big: Vec<u8> = std.bytes.of_str(std.text.repeat("a", MAX_OPS_SETTINGS_BYTES + 1u64))
+        std.sys.Fs.write("/big.conf", big)?
+        let too_big: bool = try {
+            let _ = load_ops_settings("/big.conf")?
+            false
+        } catch {
+            BuildError.InvalidConfig { .. } => true,
+            BuildError.RouteConflict { .. } | BuildError.TooManyMiddleware { .. } | BuildError.TooManyGroupMiddleware { .. } | BuildError.TooManyRouteMiddleware { .. } | BuildError.DuplicateRouteName { .. } | BuildError.WorkerLimitExceeded { .. } => false,
+        }
+        assert too_big
+    }
+}
