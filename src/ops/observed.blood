@@ -1,0 +1,109 @@
+/// Exchange and worker-lane observation layers over pkg/http services. They declare their own
+/// `needs` so pure handlers stay free of IO services.
+namespace dracula
+
+/// Records completed exchange responses (status class, latency histogram) and emits reduced
+/// structured access events through `std.Log`. Exchange hooks cannot observe parser/body refusals
+/// or wire byte counts; `request_id` is pkg/http's per-session sequence, not `X-Request-Id`.
+pub layer ObservedExchange: http.Exchange needs { http.Exchange, Metrics, std.Log } {
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        http.Exchange.on_send(meta, mut head)
+        let end_ns: u64 = std.perf.now_ns()
+        let duration_ns: u64 = if end_ns >= meta.start_ns { end_ns - meta.start_ns } else { 0u64 }
+        Metrics.record_response(head.status, duration_ns)
+        let fields: [std.log.Field; 5] = [
+            std.log.Field.Uint("request_id", meta.request_id),
+            std.log.Field.Uint("route_id", meta.route_id.to_u64()),
+            std.log.Field.Uint("conn_id", meta.conn_id.raw()),
+            std.log.Field.Uint("status", head.status.to_u64()),
+            std.log.Field.Uint("duration_ms", duration_ns / 1_000_000u64),
+        ]
+        std.Log.log(.Info, "dracula.access", "request", fields)
+    }
+    ..
+}
+
+/// Wraps a `http.WorkerLane` and updates worker metrics: admitted job gauge (`WorkerLane.in_flight`,
+/// queued+running+draining) and exact overload drop count from `try_submit` rejections.
+pub layer MeteredWorkerLane: http.WorkerLane needs { http.WorkerLane, Metrics } {
+    fn is_active() -> bool { http.WorkerLane.is_active() }
+    fn is_closed() -> bool { http.WorkerLane.is_closed() }
+    fn max_response_bytes() -> u64 { http.WorkerLane.max_response_bytes() }
+    fn claim_reactor(reactor_id: u64, move wake: http.OffloadWake) -> bool {
+        http.WorkerLane.claim_reactor(reactor_id, move wake)
+    }
+    fn release_reactor(reactor_id: u64) {
+        http.WorkerLane.release_reactor(reactor_id)
+        Metrics.set_worker_queue_depth(http.WorkerLane.in_flight())
+    }
+    fn try_submit(
+        reactor_id: u64,
+        conn: http.ConnId,
+        meta: http.RequestMeta,
+        move req: http.Request,
+        move body: http.CompletedBody,
+    ) -> Result<(), (http.Overloaded, http.Request)> {
+        let result = http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
+        match move result {
+            .Ok(_) => Metrics.set_worker_queue_depth(http.WorkerLane.in_flight()),
+            .Err(err) => {
+                Metrics.record_worker_overload_drop()
+                Metrics.set_worker_queue_depth(http.WorkerLane.in_flight())
+                return .Err(err)
+            },
+        }
+        .Ok(())
+    }
+    fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let count: u64 = http.WorkerLane.drain_into(reactor_id, mut out)
+        Metrics.set_worker_queue_depth(http.WorkerLane.in_flight())
+        count
+    }
+    fn in_flight() -> u64 {
+        let count: u64 = http.WorkerLane.in_flight()
+        Metrics.set_worker_queue_depth(count)
+        count
+    }
+}
+
+/// Like `serve_workers`, additionally wrapping the worker lane and Exchange with
+/// [[MeteredWorkerLane]] and [[ObservedExchange]]. The caller provides `Metrics` and `std.Log`
+/// (`std.Log.Null` for silent access logs) plus the usual worker services.
+pub fn serve_workers_observed(cfg: Config = Config.default(), worker: WorkerConfig = WorkerConfig.default()) -> ()
+    needs {
+        http.Exchange,
+        http.WorkerHandler,
+        http.Ticker,
+        http.SseHub,
+        http.PipeLane,
+        std.tasks.Tasks,
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Signals,
+        Metrics,
+        std.Log,
+    }
+    fails { BuildError, std.sys.IoError } {
+    cfg.validate()?
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer signals.close() ?? ()
+    let pool: http.WorkerPool = open_worker_pool(worker)?
+    defer pool.release()
+    scope {
+        let job = fork {
+            pool.run()
+        }
+        defer {
+            pool.close()
+            std.tasks.Task.join_ok<()>(move job)
+        }
+        provide { http.WorkerLane.FromPool(pool) } {
+            provide { MeteredWorkerLane } {
+                provide { ObservedExchange } {
+                    serve_streaming_with_signals(cfg, signals)?
+                }
+            }
+        }
+    }
+}
