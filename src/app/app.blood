@@ -9,6 +9,8 @@ priv struct Route<S> {
     mws: Vec<fn(mut Ctx<S>, move Next<S>)>,
     group_id: Option<u64>,
     timeout_ms: u64 = 0u64,
+    summary: str = "",
+    status: u16 = 200u16,
 }
 
 priv fn route_label(method: Method, pattern: str) -> str {
@@ -205,6 +207,58 @@ pub fn App.route_timeout<S: std.Portable>(mut a: App<S>, method: Method, pattern
         }
     }
     false
+}
+
+/// Sets the OpenAPI summary line for an existing route (`pattern` is the full pattern including any
+/// group prefix). Returns `false` when no matching route exists.
+pub fn App.route_summary<S: std.Portable>(mut a: App<S>, method: Method, pattern: str, summary: str) -> bool {
+    for i in 0..a.routes.len() {
+        if a.routes[i].method == method && a.routes[i].pattern == pattern {
+            a.routes[i].summary = summary.clone()
+            return true
+        }
+    }
+    false
+}
+
+/// Sets the OpenAPI success status recorded for an existing route (`100..=599`); returns `false`
+/// for an unknown route or out-of-range status. Summary/status annotate [[App.openapi]] only.
+pub fn App.route_status<S: std.Portable>(mut a: App<S>, method: Method, pattern: str, status: u16) -> bool {
+    if status < 100u16 || status > 599u16 { return false }
+    for i in 0..a.routes.len() {
+        if a.routes[i].method == method && a.routes[i].pattern == pattern {
+            a.routes[i].status = status
+            return true
+        }
+    }
+    false
+}
+
+/// Projects registered routes to `pkg/http`'s `http.Endpoint` rows used by `http.openapi`.
+/// Each row carries the Dracula method/pattern, optional `route_summary`, and `route_status`
+/// success status; `max_body` stays `None` because per-route body limits are not attached to
+/// pure routes. No route compilation is performed.
+pub fn App.endpoints<S: std.Portable>(a: App<S>) -> Vec<http.Endpoint> {
+    let out: Vec<http.Endpoint> = Vec.with_capacity(a.routes.len())
+    for i in 0..a.routes.len() {
+        let r = a.routes[i]
+        out.push(http.Endpoint {
+            method: r.method.to_http(),
+            path: r.pattern.clone(),
+            summary: r.summary.clone(),
+            status: r.status,
+            max_body: Option.None,
+        })
+    }
+    out
+}
+
+/// Renders this route table as a summary-level OpenAPI 3.1 JSON document through
+/// `pkg/http`'s `http.openapi` (paths, methods, summaries, statuses, and pkg/http-derived
+/// operationIds). For typed parameters/request bodies/errors, use `@derive(http.Api)` and
+/// `Service.Http.contract().openapi()`.
+pub fn App.openapi<S: std.Portable>(a: App<S>) -> str {
+    http.openapi(a.endpoints())
 }
 
 /// Adds one global onion middleware function.

@@ -1,0 +1,85 @@
+namespace dracula
+
+@derive(Copy)
+priv struct OpenApiState {}
+
+priv fn oa_list(mut c: Ctx<OpenApiState>) {
+    c.text(200u16, "[]")
+}
+
+priv fn oa_create(mut c: Ctx<OpenApiState>) {
+    c.text(201u16, "{}")
+}
+
+priv fn oa_show(mut c: Ctx<OpenApiState>) {
+    c.text(200u16, c.param("id") ?? "")
+}
+
+priv fn oa_items(mut c: Ctx<OpenApiState>) {
+    c.text(200u16, "items")
+}
+
+test "App.endpoints and openapi project route metadata to pkg/http Endpoint rows" {
+    let app = App.new(OpenApiState {})
+    defer App.close(move app)
+    app.get("/notes", oa_list)
+    app.post("/notes", oa_create)
+    app.get_named("note.show", "/notes/{id}", oa_show)
+    app.group("/api", { mut g => {
+        g.get("/items", oa_items)
+    } })
+    assert app.route_summary(.Post, "/notes", "Create a note")
+    assert app.route_status(.Post, "/notes", 201u16)
+    assert app.route_summary(.Get, "/notes/{id}", "Fetch one note")
+    assert app.route_summary(.Get, "/api/items", "List API items")
+    assert app.route_summary(.Get, "/missing", "nope") == false
+    assert app.route_status(.Get, "/missing", 200u16) == false
+    assert app.route_status(.Get, "/notes", 99u16) == false
+    assert app.route_status(.Get, "/notes", 600u16) == false
+
+    let rows: Vec<http.Endpoint> = app.endpoints()
+    assert rows.len() == 4u64
+    assert rows[0].method is http.Method.Get && rows[0].path == "/notes"
+    assert rows[0].summary == "" && rows[0].status == 200u16 && rows[0].max_body is .None
+    assert rows[1].method is http.Method.Post && rows[1].path == "/notes"
+    assert rows[1].summary == "Create a note" && rows[1].status == 201u16
+    assert rows[2].path == "/notes/{id}" && rows[2].summary == "Fetch one note"
+    assert rows[3].path == "/api/items" && rows[3].summary == "List API items"
+
+    let manual: Vec<http.Endpoint> = [
+        http.get_route("/notes"),
+        http.post_route("/notes").with_status(201u16),
+        http.get_route("/notes/{id}"),
+        http.get_route("/api/items"),
+    ]
+    // Manual rows with the annotations mutated for exact agreement with the Dracula table.
+    manual[1].summary = "Create a note"
+    manual[2].summary = "Fetch one note"
+    manual[3].summary = "List API items"
+    let generated: str = app.openapi()
+    assert generated == http.openapi(manual)
+    assert generated.contains("\"openapi\":\"3.1.0\"")
+    assert generated.contains("\"summary\":\"Create a note\"")
+    assert generated.contains("\"201\"")
+    assert generated.contains("\"/notes/{id}\"")
+    assert generated.contains("\"/api/items\"")
+
+    // Annotations do not affect request dispatch.
+    assert (app.call(.Get, "/notes")?).text() == "[]"
+    assert (app.call(.Post, "/notes")?).status() == 201u16
+}
+
+test "OpenAPI output stable for an empty app and updates after summary changes" {
+    let app = App.new(OpenApiState {})
+    defer App.close(move app)
+    let empty: str = app.openapi()
+    assert empty == http.openapi([])
+    app.get("/x", oa_list)
+    let before: str = app.openapi()
+    assert app.route_summary(.Get, "/x", "First summary")
+    let after: str = app.openapi()
+    assert before != after
+    assert after.contains("\"summary\":\"First summary\"")
+    assert app.route_status(.Get, "/x", 204u16)
+    assert app.openapi().contains("\"204\"")
+}
