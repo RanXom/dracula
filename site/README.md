@@ -29,7 +29,12 @@ Pages live in `src/content/docs/`:
 - `src/components/PageTitle.astro` - page-title override with the **Copy
   Markdown** button and raw-Markdown link shown on every docs page.
 - `src/assets/logo.svg` and `public/favicon.svg` - minimalist eyes-and-fangs
-  Dracula mark (transparent SVG).
+  Dracula mark (transparent SVG); `public/favicon.ico` (32/64 px) and
+  `public/apple-touch-icon.png` (180 px dark tile) serve legacy and home-screen
+  icons. `astro.config.mjs` emits cache-busted icon links.
+- `src/content/docs/index.mdx`, `src/styles/custom.css` - shared crimson/border
+  theme and landing hero, feature grid and code panel; docs pages use the same
+  type scale, sidebar/TOC labels, cards, tables and code framing.
 
 `bun run build` also generates `dist/llms.txt` (agent index) and
 `dist/llms-full.txt` (all docs concatenated as Markdown) via
