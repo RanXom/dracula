@@ -8,6 +8,7 @@ priv struct Route<S> {
     handler: fn(mut Ctx<S>),
     mws: Vec<fn(mut Ctx<S>, move Next<S>)>,
     group_id: Option<u64>,
+    timeout_ms: u64 = 0u64,
 }
 
 priv fn route_label(method: Method, pattern: str) -> str {
@@ -189,6 +190,21 @@ pub fn App.options_named<S: std.Portable>(mut a: App<S>, name: str, pattern: str
 /// Registers an `OPTIONS` route.
 pub fn App.options<S: std.Portable>(mut a: App<S>, pattern: str, handler: fn(mut Ctx<S>)) {
     a.route(Method.Options, pattern, handler)
+}
+
+/// Sets a cooperative per-route timeout in milliseconds on an existing route (`pattern` is the
+/// full pattern including any group prefix); `0` disables it. Returns `false` when no route
+/// matches. The timeout cannot interrupt a blocking handler: dispatch answers `504 Gateway
+/// Timeout` after the handler returns when the budget elapsed, and handlers can stop early with
+/// `Ctx.timed_out()` / `Ctx.deadline_ms()`.
+pub fn App.route_timeout<S: std.Portable>(mut a: App<S>, method: Method, pattern: str, timeout_ms: u64) -> bool {
+    for i in 0..a.routes.len() {
+        if a.routes[i].method == method && a.routes[i].pattern == pattern {
+            a.routes[i].timeout_ms = timeout_ms
+            return true
+        }
+    }
+    false
 }
 
 /// Adds one global onion middleware function.

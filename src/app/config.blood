@@ -96,9 +96,19 @@ pub fn Config.default() -> Config {
     Config {}
 }
 
-/// Validates server configuration before binding listeners. Shards must be at least one.
+/// Largest in-process shard count accepted by `Config.validate` (each shard is a task and
+/// reactor).
+pub const MAX_SHARDS: u64 = 64u64
+
+/// Validates server configuration before binding listeners.
 pub fn Config.validate(cfg: Config) -> () fails { BuildError } {
     if cfg.shards == 0u64 {
         fail BuildError.InvalidConfig { message: "shards must be at least 1" }
+    }
+    if cfg.shards > MAX_SHARDS {
+        fail BuildError.InvalidConfig { message: "shards must be at most $MAX_SHARDS" }
+    }
+    if cfg.max_conns == 0u64 {
+        fail BuildError.InvalidConfig { message: "max_conns must be at least 1" }
     }
 }
