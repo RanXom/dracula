@@ -1,0 +1,22 @@
+namespace example.workers
+
+test "worker example routes validate and compile" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        http.Ticker.None,
+        http.SseHub.None,
+        http.PipeLane.None,
+        WorkStatsMem,
+        WorkHandler,
+        WorkExchange,
+    } {
+        let pool = dracula.open_worker_pool(dracula.WorkerConfig { workers: 1u64, max_in_flight: 1u64 })?
+        pool.release()
+        let ok: bool = try {
+            let _ = http.compile_exchange()?
+            true
+        } catch { _ => false }
+        assert ok
+    }
+}

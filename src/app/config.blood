@@ -87,9 +87,18 @@ pub struct Config {
     pub write_ms: u64 = 30_000,
     pub drain_ms: u64 = 5_000,
     pub reuseport: bool = false,
+    /// In-process SO_REUSEPORT listener shards used by `serve_shards`; `1` is a plain listener.
+    pub shards: u64 = 1,
 }
 
-/// Returns the documented v0.1 defaults.
+/// Returns the documented defaults.
 pub fn Config.default() -> Config {
     Config {}
+}
+
+/// Validates server configuration before binding listeners. Shards must be at least one.
+pub fn Config.validate(cfg: Config) -> () fails { BuildError } {
+    if cfg.shards == 0u64 {
+        fail BuildError.InvalidConfig { message: "shards must be at least 1" }
+    }
 }

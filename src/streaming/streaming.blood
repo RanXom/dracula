@@ -47,9 +47,28 @@ pub fn serve_streaming(cfg: Config = Config.default()) -> ()
         std.sys.Signals,
     }
     fails { BuildError, std.sys.IoError } {
-    compile_streaming()?
-    let signals = std.sys.Signals.open([.Int, .Term])?
+    cfg.validate()?
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer signals.close() ?? ()
+    serve_streaming_with_signals(cfg, signals)?
+}
+
+/// Runs the signal-backed server loop for an already-opened signal watcher. Callers must open
+/// Signals before starting task pools on Linux so the watcher mask is inherited.
+priv fn serve_streaming_with_signals(cfg: Config, signals: std.sys.SignalWatcher) -> ()
+    needs {
+        http.Exchange,
+        http.Ticker,
+        http.SseHub,
+        http.WorkerLane,
+        http.PipeLane,
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Signals,
+    }
+    fails { BuildError, std.sys.IoError } {
+    compile_streaming()?
     let server_cfg = http.ServerConfig {
         addr: cfg.addr,
         port: cfg.port,
@@ -88,6 +107,7 @@ pub fn serve_streaming_on(listener: std.os.Fd, cfg: Config = Config.default()) -
         std.sys.Clock,
     }
     fails { BuildError, std.sys.IoError } {
+    cfg.validate()?
     compile_streaming()?
     let options = http.ServeOptions {
         addr: cfg.addr,

@@ -38,7 +38,24 @@ test "config defaults bind loopback and cap resources" {
     assert cfg.write_ms == 30_000
     assert cfg.drain_ms == 5_000
     assert !cfg.reuseport
+    assert cfg.shards == 1
     assert ANY_ADDR == 0
+}
+
+test "config validation rejects zero shards and accepts one or more" {
+    let ok = Config.default()
+    ok.validate()?
+    let custom = Config { shards: 4 }
+    custom.validate()?
+    let message: str = try {
+        let bad = Config { shards: 0 }
+        bad.validate()?
+        ""
+    } catch {
+        BuildError.InvalidConfig { message } => message,
+        _ => "other error",
+    }
+    assert message.contains("shards")
 }
 
 test "every method has its exact wire name" {
