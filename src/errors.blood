@@ -1,0 +1,67 @@
+/// Build failures and error-to-status mappings for Dracula.
+namespace dracula
+
+/// Failure raised while validating or compiling an application.
+@derive(Eq, Show)
+pub enum BuildError {
+    /// Two routes conflict, or a pattern is invalid.
+    RouteConflict { message: str },
+    /// More middleware were registered than the fixed chain can hold.
+    TooManyMiddleware { max: u64 },
+    /// A route was registered after the compiled table stopped accepting routes.
+    LateRoute { pattern: str },
+}
+
+/// Returns a human-readable explanation of a build failure.
+pub fn BuildError.message(e: BuildError) -> str {
+    match e {
+        BuildError.RouteConflict { message } => message.clone(),
+        BuildError.TooManyMiddleware { max } => "at most $max middleware functions are supported",
+        BuildError.LateRoute { pattern } => "cannot register route '$pattern' after serve started",
+    }
+}
+
+/// Wraps a `pkg/http` route conflict with its readable diagnostic.
+pub fn BuildError.route_conflict(e: http.RouteConflict) -> BuildError {
+    BuildError.RouteConflict { message: std.text.show(e) }
+}
+
+/// Maps an error value to the HTTP status a handler should return.
+pub trait ToStatus {
+    fn to_status(e: Self) -> u16
+}
+
+/// Returns the mapped status for any error implementing `ToStatus`.
+pub fn status_of<E: ToStatus>(e: E) -> u16 {
+    E.to_status(e)
+}
+
+impl ToStatus for std.NotFound {
+    fn to_status(_e: Self) -> u16 { 404 }
+}
+
+impl ToStatus for std.Malformed {
+    fn to_status(_e: Self) -> u16 { 400 }
+}
+
+impl ToStatus for std.Overflow {
+    fn to_status(_e: Self) -> u16 { 400 }
+}
+
+impl ToStatus for std.json.Bad {
+    fn to_status(_e: Self) -> u16 { 422 }
+}
+
+impl ToStatus for std.sys.IoError {
+    fn to_status(_e: Self) -> u16 { 500 }
+}
+
+/// Failure returned when a request body is not valid JSON for the expected type.
+///
+/// Maps to `422 Unprocessable Content` through `ToStatus`.
+@derive(Eq, Show)
+pub struct BadJson {}
+
+impl ToStatus for BadJson {
+    fn to_status(_e: Self) -> u16 { 422 }
+}
