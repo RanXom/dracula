@@ -166,3 +166,136 @@ test "chunked POST bodies are dechunked before handlers" {
         }
     }
 }
+
+@timeout(ms: 5000)
+test "the shell refuses oversized and malformed requests before handlers" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let big_body = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move big_body)
+                send_text(big_body, "POST /echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 9\r\n\r\n123456789")?
+                let body_reply = recv_to_eof(big_body)?
+                assert body_reply.contains("413")
+
+                let many_headers = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move many_headers)
+                let req: str = std.text.with_capacity(512)
+                req.push("GET /hello HTTP/1.1\r\nHost: x\r\n")
+                for i in 0..33 {
+                    req.push("X-H$i: v\r\n")
+                }
+                req.push("Connection: close\r\n\r\n")
+                send_text(many_headers, req)?
+                let header_reply = recv_to_eof(many_headers)?
+                assert header_reply.contains("431")
+
+                let long_target = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move long_target)
+                let target: str = std.text.with_capacity(9100)
+                target.push("GET /")
+                for _ in 0..9000 {
+                    target.push("a")
+                }
+                target.push(" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                send_text(long_target, target)?
+                let target_reply = recv_to_eof(long_target)?
+                assert target_reply.contains("414")
+
+                let malformed = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move malformed)
+                send_text(malformed, "BADREQUEST\r\n\r\n")?
+                let bad_reply = recv_to_eof(malformed)?
+                assert bad_reply.contains("400")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 8 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
+
+@timeout(ms: 5000)
+test "Expect: 100-continue gets an interim response before the body" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move fd)
+                let buf = std.bytes.Bytes.with_capacity(256)
+                send_text(fd, "POST /echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n")?
+                let interim = recv_until(fd, "100 Continue", mut buf)?
+                assert interim.contains("HTTP/1.1 100 Continue")
+                send_text(fd, "hello")?
+                loop {
+                    let n = std.sys.Net.recv(fd, mut buf)?
+                    if n == 0 { break }
+                }
+                let full = std.text.from_utf8_lossy(buf.view_of())
+                assert full.contains("HTTP/1.1 200 OK")
+                assert full.ends_with("echo:hello\n")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
+
+@timeout(ms: 5000)
+test "absolute-form request targets route by the path after the authority" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move fd)
+                send_text(fd, "GET http://example.test/hello HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n")?
+                let text = recv_to_eof(fd)?
+                assert text.contains("HTTP/1.1 200 OK")
+                assert text.ends_with("hello socket\n")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
