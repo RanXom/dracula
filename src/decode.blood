@@ -1,0 +1,46 @@
+/// Percent and query component decoding for request helpers.
+namespace dracula
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// Decodes `%XX` escapes and, when `plus_as_space` is set, turns `+` into a
+/// space. Returns `None` for malformed escapes or invalid UTF-8.
+pub fn decode_component(raw: [u8], plus_as_space: bool) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(raw.len)
+    let i: u64 = 0
+    while i < raw.len {
+        let b: u8 = raw[i]
+        if b == '%' {
+            if i + 2 >= raw.len {
+                return .None
+            }
+            let hi: u8 = match hex_value(raw[i + 1]) {
+                .Some(v) => v,
+                .None => return .None,
+            }
+            let lo: u8 = match hex_value(raw[i + 2]) {
+                .Some(v) => v,
+                .None => return .None,
+            }
+            out.push_byte((hi << 4) | lo)
+            i += 3
+        } else if plus_as_space && b == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    let decoded: str = try {
+        out.into_str()?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(decoded)
+}

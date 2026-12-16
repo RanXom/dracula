@@ -1,0 +1,34 @@
+/// Onion middleware continuation for Dracula applications.
+namespace dracula
+
+/// Maximum number of middleware functions in one app chain.
+pub const MAX_MIDDLEWARE: u64 = 16
+
+/// Holds the remaining middleware functions and the final route handler.
+///
+/// `Next` copies a fixed table of function pointers plus two counters. It does
+/// not allocate, and its chain depth is bounded by `MAX_MIDDLEWARE`.
+@derive(Copy)
+pub struct Next<S> {
+    priv mws: [fn(mut Ctx<S>, move Next<S>); 16],
+    priv count: u64,
+    priv at: u64,
+    priv handler: fn(mut Ctx<S>),
+}
+
+/// Runs the next middleware in the chain, or the route handler at the end.
+///
+/// Call this once per middleware. Calling it twice runs the rest of the chain
+/// twice; the type cannot enforce single use without complicating the fixed
+/// table representation.
+pub fn Next.run<S: std.Portable>(n: Next<S>, mut c: Ctx<S>) {
+    let at = n.at
+    if at < n.count {
+        let mw = n.mws[at]
+        let rest: Next<S> = Next { mws: n.mws, count: n.count, at: at + 1, handler: n.handler }
+        mw(mut c, move rest)
+    } else {
+        let handler = n.handler
+        handler(mut c)
+    }
+}

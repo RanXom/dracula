@@ -1,0 +1,163 @@
+namespace dracula
+
+priv fn hit(mut c: Ctx<()>) {
+    c.text(200, "hit ${c.pattern()} ${c.path()}\n")
+}
+
+priv fn other(mut c: Ctx<()>) {
+    c.text(200, "other ${c.pattern()} ${c.path()}\n")
+}
+
+priv fn static_hit(mut c: Ctx<()>) {
+    c.text(200, "static\n")
+}
+
+priv fn param_hit(mut c: Ctx<()>) {
+    c.text(200, "param ${c.param("id") ?? "-"}\n")
+}
+
+priv fn wild_hit(mut c: Ctx<()>) {
+    c.text(200, "wild ${c.param("rest") ?? "-"}\n")
+}
+
+test "all simple method helpers register routes" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/g", hit)
+    app.post("/p", hit)
+    app.put("/u", hit)
+    app.patch("/pa", hit)
+    app.delete("/d", hit)
+    app.head("/h", hit)
+    app.options("/o", hit)
+    app.route(Method.Trace, "/t", hit)
+    app.route(Method.Query, "/q", hit)
+    assert (app.call(.Get, "/g")?).status() == 200
+    assert (app.call(.Post, "/p")?).status() == 200
+    assert (app.call(.Put, "/u")?).status() == 200
+    assert (app.call(.Patch, "/pa")?).status() == 200
+    assert (app.call(.Delete, "/d")?).status() == 200
+    assert (app.call(.Head, "/h")?).status() == 200
+    assert (app.call(.Options, "/o")?).status() == 200
+    assert (app.call(.Trace, "/t")?).status() == 200
+    assert (app.call(.Query, "/q")?).status() == 200
+}
+
+test "HEAD falls back to GET when no explicit HEAD route exists" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/get", hit)
+    let res = app.call(.Head, "/get")?
+    assert res.status() == 200
+    assert res.text() == "hit /get /get\n"
+}
+
+test "an explicit HEAD route wins over GET fallback" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/x", hit)
+    app.head("/x", other)
+    let res = app.call(.Head, "/x")?
+    assert res.text() == "other /x /x\n"
+}
+
+test "405 Allow lists registered methods" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/x", hit)
+    app.post("/x", hit)
+    app.put("/x", hit)
+    let res = app.call(.Delete, "/x")?
+    assert res.status() == 405
+    let allow = res.header("Allow") ?? ""
+    assert allow.contains("GET")
+    assert allow.contains("POST")
+    assert allow.contains("PUT")
+    assert !allow.contains("DELETE")
+}
+
+test "duplicate routes fail at build time" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/dup", hit)
+    app.get("/dup", other)
+    let result: Result<(), BuildError> = try app.finish()
+    match result {
+        .Ok(_) => assert false,
+        .Err(err) => assert err is BuildError.RouteConflict { .. },
+    }
+}
+
+test "ambiguous parameter names fail at build time" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/users/{id}", hit)
+    app.get("/users/{name}", other)
+    let result: Result<(), BuildError> = try app.finish()
+    assert result is .Err(_)
+}
+
+test "a pattern without a leading slash fails at build time" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("oops", hit)
+    let result: Result<(), BuildError> = try app.finish()
+    assert result is .Err(_)
+}
+
+test "finish is idempotent" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/", hit)
+    let first: Result<(), BuildError> = try app.finish()
+    assert first is .Ok(_)
+    let second: Result<(), BuildError> = try app.finish()
+    assert second is .Ok(_)
+}
+
+test "adding a route after finish recompiles on the next call" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/one", hit)
+    let first: Result<(), BuildError> = try app.finish()
+    assert first is .Ok(_)
+    app.get("/two", other)
+    let res = app.call(.Get, "/two")?
+    assert res.text() == "other /two /two\n"
+}
+
+test "static routes win over params and wildcards regardless of registration order" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/things/*rest", wild_hit)
+    app.get("/things/{id}", param_hit)
+    app.get("/things/special", static_hit)
+    assert (app.call(.Get, "/things/special")?).text() == "static\n"
+    assert (app.call(.Get, "/things/42")?).text() == "param 42\n"
+    assert (app.call(.Get, "/things/a/b")?).text() == "wild a/b\n"
+}
+
+test "trailing slashes stay distinct" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/a", static_hit)
+    app.get("/a/", param_hit)
+    assert (app.call(.Get, "/a")?).text() == "static\n"
+    assert (app.call(.Get, "/a/")?).status() == 200
+    assert (app.call(.Get, "/b")?).status() == 404
+}
+
+test "an empty app answers 404" {
+    let app = App.new(())
+    defer App.close(move app)
+    let res = app.call(.Get, "/")?
+    assert res.status() == 404
+}
+
+test "pattern and path helpers reflect matched templates" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/users/{id}", hit)
+    let res = app.call(.Get, "/users/7")?
+    assert res.text() == "hit /users/{id} /users/7\n"
+}

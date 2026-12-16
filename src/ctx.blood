@@ -1,0 +1,145 @@
+/// Per-request context: request readers, response writers, and shared state.
+namespace dracula
+
+/// Per-request context handed to middleware and route handlers.
+///
+/// `res` is the current raw `http.Response` for escape hatches. Helpers below
+/// replace it with validated values. `headers` holds pending response headers
+/// that dispatch applies after the handler finishes.
+pub struct Ctx<S> {
+    priv req: http.Request,
+    pub res: http.Response,
+    priv headers: http.HeaderBuf,
+    pub state: view std.sync.Shared<std.sync.Mutex<S>>,
+    pub now_ms: u64,
+}
+
+/// Sets a `text/plain` response.
+pub fn Ctx.text<S: std.Portable>(mut c: Ctx<S>, status: u16, move body: str) {
+    c.res = http.Response.text(status, move body)
+}
+
+/// Sets a `text/html; charset=utf-8` response.
+pub fn Ctx.html<S: std.Portable>(mut c: Ctx<S>, status: u16, move body: str) {
+    c.res = http.Response.text(status, move body).with_content_type("text/html; charset=utf-8")
+}
+
+/// Encodes `value` as JSON and sets an `application/json` response.
+pub fn Ctx.json<S: std.Portable, T: std.Json>(mut c: Ctx<S>, status: u16, value: T) {
+    c.res = http.Response.json(status, value)
+}
+
+/// Sets a binary response with `content_type`, or `application/octet-stream`
+/// when `content_type` is empty or invalid.
+pub fn Ctx.bytes<S: std.Portable>(mut c: Ctx<S>, status: u16, content_type: str, move body: Vec<u8>) {
+    let response = http.Response.bytes(status, move body)
+    c.res = response.with_content_type(content_type)
+}
+
+/// Sets a response with an empty body for `status`.
+pub fn Ctx.empty<S: std.Portable>(mut c: Ctx<S>, status: u16) {
+    c.res = http.Response.empty(status)
+}
+
+/// Sets a `204 No Content` response.
+pub fn Ctx.no_content<S: std.Portable>(mut c: Ctx<S>) {
+    c.res = http.Response.no_content()
+}
+
+/// Sets a `302 Found` response with a `Location` header and empty body.
+pub fn Ctx.redirect<S: std.Portable>(mut c: Ctx<S>, location: str) {
+    c.res = http.Response.empty(302).with_header("Location", location)
+}
+
+/// Sets a `308 Permanent Redirect` response with a `Location` header and empty body.
+pub fn Ctx.redirect_permanent<S: std.Portable>(mut c: Ctx<S>, location: str) {
+    c.res = http.Response.empty(308).with_header("Location", location)
+}
+
+/// Replaces a pending response header. Returns `false` and changes nothing when
+/// `name` or `value` is invalid or names a framing or hop-by-hop header.
+pub fn Ctx.set_header<S: std.Portable>(mut c: Ctx<S>, name: str, value: str) -> bool {
+    c.headers.set(name, value)
+}
+
+/// Appends a pending response header. Returns `false` and changes nothing when
+/// `name` or `value` is invalid or names a framing or hop-by-hop header.
+pub fn Ctx.add_header<S: std.Portable>(mut c: Ctx<S>, name: str, value: str) -> bool {
+    c.headers.push(name, value)
+}
+
+/// Maps a failure result to a response through `ToStatus`.
+///
+/// Use `c.wrap(try helper(mut c))` so handlers stay fail-free while helpers keep
+/// typed failure rows. On success the current response stays untouched.
+pub fn Ctx.wrap<S: std.Portable, E: ToStatus>(mut c: Ctx<S>, result: Result<(), E>) {
+    match result {
+        .Ok(_) => (),
+        .Err(e) => {
+            let code: u16 = status_of<E>(e)
+            c.res = http.Response.status(code)
+        },
+    }
+}
+
+/// Request method as a Dracula `Method`.
+///
+/// The shell refuses `CONNECT` before dispatch, so the fallback to `Get` is
+/// unreachable for parsed requests.
+pub fn Ctx.method<S: std.Portable>(c: Ctx<S>) -> Method {
+    Method.from_http(c.req.method()) ?? Method.Get
+}
+
+/// Matched route template, or `""` when no route matched.
+pub fn Ctx.pattern<S: std.Portable>(c: Ctx<S>) -> str {
+    c.req.pattern.clone()
+}
+
+/// Raw request path converted to UTF-8 with replacement characters.
+///
+/// Use it for logs and diagnostics. Access decisions belong in routing and
+/// parameter parsing.
+pub fn Ctx.path<S: std.Portable>(c: Ctx<S>) -> str {
+    let raw: [u8] = c.req.path()
+    std.text.from_utf8_lossy(raw)
+}
+
+/// First request header matching `name`, ASCII case-insensitively.
+pub fn Ctx.header<S: std.Portable>(c: Ctx<S>, name: str) -> Option<str> {
+    c.req.header(name)
+}
+
+/// Token from an `Authorization: Bearer <token>` header, when present and valid.
+pub fn Ctx.bearer<S: std.Portable>(c: Ctx<S>) -> Option<str> {
+    c.req.bearer()
+}
+
+/// Borrows the request body bytes.
+pub fn Ctx.body_bytes<S: std.Portable>(c: Ctx<S>) -> [u8] from { c } {
+    c.req.body_bytes()
+}
+
+/// Owns the request body as UTF-8, or `None` when the bytes are not valid UTF-8.
+pub fn Ctx.body_text<S: std.Portable>(c: Ctx<S>) -> Option<str> {
+    let raw: [u8] = c.req.body_bytes()
+    let text: str = try {
+        std.bytes.to_str(raw)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+/// Decodes the request body as JSON `T`, failing with `BadJson` for invalid
+/// UTF-8 or JSON.
+pub fn Ctx.body_json<S: std.Portable, T: std.Json>(c: Ctx<S>) -> T fails { BadJson } {
+    let text: str = match c.body_text() {
+        .Some(s) => s,
+        .None => fail BadJson {},
+    }
+    try {
+        std.json.decode<T>(text)?
+    } catch {
+        std.json.Bad { .. } => fail BadJson {},
+    }
+}

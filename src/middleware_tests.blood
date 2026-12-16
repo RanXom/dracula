@@ -1,0 +1,130 @@
+namespace dracula
+
+priv struct Trace {
+    events: Vec<str>,
+    body_calls: u64,
+}
+
+priv fn trace_event(mut c: Ctx<Trace>, name: str) {
+    let pattern = c.pattern()
+    std.sync.Shared.with_mutex(c.state, { mut s => s.events.push("$name:$pattern") })
+}
+
+priv fn outer(mut c: Ctx<Trace>, move next: Next<Trace>) {
+    trace_event(mut c, "outer-in")
+    next.run(mut c)
+    trace_event(mut c, "outer-out")
+}
+
+priv fn inner(mut c: Ctx<Trace>, move next: Next<Trace>) {
+    trace_event(mut c, "inner-in")
+    next.run(mut c)
+    trace_event(mut c, "inner-out")
+}
+
+priv fn traced_hello(mut c: Ctx<Trace>) {
+    trace_event(mut c, "handler")
+    std.sync.Shared.with_mutex(c.state, { mut s => s.body_calls += 1 })
+    c.text(200, "ok\n")
+}
+
+priv fn auth(mut c: Ctx<Trace>, move next: Next<Trace>) {
+    if c.bearer() is .None {
+        c.text(401, "missing bearer token\n")
+    } else {
+        next.run(mut c)
+    }
+}
+
+priv fn stamp(mut c: Ctx<Trace>, move next: Next<Trace>) {
+    let _ = c.set_header("X-Stamp", "dracula")
+    next.run(mut c)
+}
+
+priv fn noop_mw(mut c: Ctx<Trace>, move next: Next<Trace>) {
+    next.run(mut c)
+}
+
+test "middleware runs in onion order" {
+    let app = App.new(Trace { events: [], body_calls: 0 })
+    defer App.close(move app)
+    app.use(outer)
+    app.use(inner)
+    app.get("/hi", traced_hello)
+    let res = app.call(.Get, "/hi")?
+    assert res.status() == 200
+    assert res.text() == "ok\n"
+    let events = std.sync.Shared.with_mutex(app.state, { s => s.events.clone() })
+    assert events.len() == 5
+    assert events[0] == "outer-in:/hi"
+    assert events[1] == "inner-in:/hi"
+    assert events[2] == "handler:/hi"
+    assert events[3] == "inner-out:/hi"
+    assert events[4] == "outer-out:/hi"
+}
+
+test "middleware short-circuits without running the handler" {
+    let app = App.new(Trace { events: [], body_calls: 0 })
+    defer App.close(move app)
+    app.use(auth)
+    app.get("/secret", traced_hello)
+    let denied = app.call(.Get, "/secret")?
+    assert denied.status() == 401
+    assert denied.text() == "missing bearer token\n"
+    let calls = std.sync.Shared.with_mutex(app.state, { s => s.body_calls })
+    assert calls == 0
+    let allowed = app.call(.Get, "/secret", "Authorization: Bearer ok\r\n")?
+    assert allowed.status() == 200
+    let calls_after = std.sync.Shared.with_mutex(app.state, { s => s.body_calls })
+    assert calls_after == 1
+}
+
+test "middleware sees 404 and 405 responses" {
+    let app = App.new(Trace { events: [], body_calls: 0 })
+    defer App.close(move app)
+    app.use(stamp)
+    app.get("/known", traced_hello)
+    let missing = app.call(.Get, "/missing")?
+    assert missing.status() == 404
+    assert (missing.header("X-Stamp") ?? "") == "dracula"
+    let wrong = app.call(.Post, "/known")?
+    assert wrong.status() == 405
+    assert (wrong.header("X-Stamp") ?? "") == "dracula"
+}
+
+test "sixteen middleware are accepted" {
+    let app = App.new(Trace { events: [], body_calls: 0 })
+    defer App.close(move app)
+    for _ in 0..16 {
+        app.use(noop_mw)
+    }
+    app.get("/", traced_hello)
+    let result: Result<(), BuildError> = try app.finish()
+    assert result is .Ok(_)
+    let res = app.call(.Get, "/")?
+    assert res.status() == 200
+}
+
+test "seventeen middleware fail with TooManyMiddleware" {
+    let app = App.new(Trace { events: [], body_calls: 0 })
+    defer App.close(move app)
+    for _ in 0..17 {
+        app.use(noop_mw)
+    }
+    let result: Result<(), BuildError> = try app.finish()
+    match result {
+        .Ok(_) => assert false,
+        .Err(err) => assert err == BuildError.TooManyMiddleware { max: 16 },
+    }
+}
+
+test "middleware state is visible across before and after" {
+    let app = App.new(Trace { events: [], body_calls: 0 })
+    defer App.close(move app)
+    app.use(outer)
+    app.use(inner)
+    app.get("/hi", traced_hello)
+    let _ = app.call(.Get, "/hi")?
+    let events = std.sync.Shared.with_mutex(app.state, { s => s.events.clone() })
+    assert events.len() == 5
+}

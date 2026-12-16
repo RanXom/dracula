@@ -1,0 +1,74 @@
+namespace dracula
+
+@derive(Copy)
+priv struct Empty {}
+
+priv fn echo_headers(mut c: Ctx<Empty>) {
+    let tag = c.header("X-Tag") ?? "none"
+    let auth = c.bearer() ?? "none"
+    c.text(200, "tag=$tag auth=$auth\n")
+}
+
+priv fn show_path(mut c: Ctx<Empty>) {
+    c.text(200, "path=${c.path()} pattern=${c.pattern()}\n")
+}
+
+priv fn echo_body(mut c: Ctx<Empty>) {
+    let body = c.body_text() ?? "<invalid>"
+    let n = c.body_bytes().len
+    c.text(200, "n=$n body=$body\n")
+}
+
+@derive(Copy, std.Json)
+priv struct Input { n: u64 }
+
+priv fn read_json_inner(mut c: Ctx<Empty>) -> () fails { BadJson } {
+    let value: Input = c.body_json()?
+    c.text(201, "value=${value.n}\n")
+}
+
+priv fn read_json(mut c: Ctx<Empty>) {
+    c.wrap(try read_json_inner(mut c))
+}
+
+test "headers and bearer tokens are exposed" {
+    let app = App.new(Empty {})
+    defer App.close(move app)
+    app.get("/", echo_headers)
+    let res = app.call(.Get, "/", "X-Tag: blue\r\nAuthorization: Bearer tok123\r\n")?
+    assert res.text() == "tag=blue auth=tok123\n"
+    let plain = app.call(.Get, "/")?
+    assert plain.text() == "tag=none auth=none\n"
+    let bad = app.call(.Get, "/", "Authorization: Basic abc\r\n")?
+    assert bad.text() == "tag=none auth=none\n"
+}
+
+test "path and matched pattern are visible to handlers" {
+    let app = App.new(Empty {})
+    defer App.close(move app)
+    app.get("/users/{id}", show_path)
+    let res = app.call(.Get, "/users/7?x=1")?
+    assert res.text() == "path=/users/7 pattern=/users/{id}\n"
+}
+
+test "body helpers expose length, text and byte views" {
+    let app = App.new(Empty {})
+    defer App.close(move app)
+    app.post("/echo", echo_body)
+    let res = app.call(.Post, "/echo", "", "hello body")?
+    assert res.text() == "n=10 body=hello body\n"
+    let empty = app.call(.Post, "/echo")?
+    assert empty.text() == "n=0 body=\n"
+}
+
+test "body_json decodes valid input and wraps invalid input as 422" {
+    let app = App.new(Empty {})
+    defer App.close(move app)
+    app.post("/json", read_json)
+    let ok = app.call(.Post, "/json", "", r#"{"n": 41}"#)?
+    assert ok.status() == 201
+    assert ok.text() == "value=41\n"
+    let bad = app.call(.Post, "/json", "", "not json")?
+    assert bad.status() == 422
+    assert bad.text() == "Unprocessable Content\n"
+}
