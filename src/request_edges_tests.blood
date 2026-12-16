@@ -22,14 +22,6 @@ priv fn query_edges(mut c: Ctx<E>) {
     c.text(200, "flag=$flag empty=$empty plus=$plus enc=$encoded_plus num=$num\n")
 }
 
-priv fn body(mut c: Ctx<E>) {
-    c.body_json_route()
-}
-
-priv fn body_json_route(mut c: Ctx<E>) {
-    c.text(200, "unused")
-}
-
 priv fn read_empty_json(mut c: Ctx<E>) {
     c.wrap(try parse_empty(mut c))
 }
