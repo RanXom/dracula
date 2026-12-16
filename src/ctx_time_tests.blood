@@ -1,0 +1,39 @@
+namespace dracula
+
+priv struct Timing { middleware_ms: u64, handler_ms: u64 }
+
+priv fn stamp_start(mut c: Ctx<Timing>, move next: Next<Timing>) {
+    std.sync.Shared.with_mutex(c.state, { mut s => s.middleware_ms = c.now_ms })
+    next.run(mut c)
+}
+
+priv fn record_time(mut c: Ctx<Timing>) {
+    std.sync.Shared.with_mutex(c.state, { mut s => s.handler_ms = c.now_ms })
+    let started = c.now_ms
+    c.text(200, "$started")
+}
+
+test "now_ms is populated, shared with middleware, and non-decreasing" {
+    let app = App.new(Timing { middleware_ms: 0, handler_ms: 0 })
+    defer App.close(move app)
+    app.use(stamp_start)
+    app.get("/time", record_time)
+    let first = app.call(.Get, "/time")?
+    let first_ms = parse_u64_opt(first.text()) ?? 0
+    assert first_ms > 0
+    let mw_first = std.sync.Shared.with_mutex(app.state, { s => s.middleware_ms })
+    let handler_first = std.sync.Shared.with_mutex(app.state, { s => s.handler_ms })
+    assert mw_first == handler_first
+    assert mw_first == first_ms
+    let second = app.call(.Get, "/time")?
+    let second_ms = parse_u64_opt(second.text()) ?? 0
+    assert second_ms >= first_ms
+}
+
+test "now_ms needs no clock service" {
+    let app = App.new(Timing { middleware_ms: 0, handler_ms: 0 })
+    defer App.close(move app)
+    app.get("/t", record_time)
+    let res = app.call(.Get, "/t")?
+    assert res.status() == 200
+}
