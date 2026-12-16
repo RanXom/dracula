@@ -1,0 +1,51 @@
+namespace dracula
+
+priv struct C {}
+
+priv fn ok(mut c: Ctx<C>) {
+    c.text(200, "ok\n")
+}
+
+test "App.call rejects empty targets before parsing" {
+    let app = App.new(C {})
+    defer App.close(move app)
+    app.get("/", ok)
+    let res = app.call(.Get, "")?
+    assert res.status() == 400
+}
+
+test "App.call rejects targets with spaces through the parser" {
+    let app = App.new(C {})
+    defer App.close(move app)
+    app.get("/", ok)
+    let res = app.call(.Get, "/bad target")?
+    assert res.status() == 400
+}
+
+test "App.call rejects header blocks with embedded terminators" {
+    let app = App.new(C {})
+    defer App.close(move app)
+    app.get("/", ok)
+    let injected = app.call(.Get, "/", "X-A: 1\r\n\r\nGET /evil HTTP/1.1\r\n")?
+    assert injected.status() == 400
+    let leading = app.call(.Get, "/", "\r\nX-A: 1\r\n")?
+    assert leading.status() == 400
+}
+
+test "App.call accepts headers with or without trailing CRLF" {
+    let app = App.new(C {})
+    defer App.close(move app)
+    app.get("/", ok)
+    let plain = app.call(.Get, "/", "X-One: 1")?
+    assert plain.status() == 200
+    let crlf = app.call(.Get, "/", "X-One: 1\r\n")?
+    assert crlf.status() == 200
+}
+
+test "App.call adds Content-Length for non-empty bodies" {
+    let app = App.new(C {})
+    defer App.close(move app)
+    app.post("/", ok)
+    let res = app.call(.Post, "/", "", "abc")?
+    assert res.status() == 200
+}
