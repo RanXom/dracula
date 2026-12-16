@@ -1,0 +1,37 @@
+namespace dracula
+
+test "decode_component leaves plain text untouched" {
+    let raw = std.bytes.of_str("hello")
+    let out = decode_component(raw, false) ?? ""
+    assert out == "hello"
+}
+
+test "decode_component decodes percent escapes in both cases" {
+    let raw = std.bytes.of_str("a%20b%2Fc%2fd")
+    let out = decode_component(raw, false) ?? ""
+    assert out == "a b/c/d"
+}
+
+test "decode_component handles plus according to the mode" {
+    let raw = std.bytes.of_str("a+b")
+    assert (decode_component(raw, true) ?? "") == "a b"
+    assert (decode_component(raw, false) ?? "") == "a+b"
+}
+
+test "decode_component rejects malformed escapes" {
+    let trailing = std.bytes.of_str("abc%")
+    assert decode_component(trailing, false) is .None
+    let short = std.bytes.of_str("abc%2")
+    assert decode_component(short, false) is .None
+    let bad = std.bytes.of_str("%zz")
+    assert decode_component(bad, false) is .None
+}
+
+test "decode_component rejects invalid UTF-8 bytes" {
+    assert decode_component(b"%FF%FE", false) is .None
+}
+
+test "decode_component accepts empty input" {
+    let empty: [u8; 0] = b""
+    assert (decode_component(empty, true) ?? "") == ""
+}
