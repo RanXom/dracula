@@ -1,5 +1,6 @@
 namespace dracula
 
+@derive(Copy)
 priv struct X {}
 
 priv fn raw_reply(mut c: Ctx<X>) {

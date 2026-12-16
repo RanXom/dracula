@@ -1,5 +1,6 @@
 namespace dracula
 
+@derive(Copy)
 priv struct Q {}
 
 priv fn show_params(mut c: Ctx<Q>) {

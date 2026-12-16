@@ -82,7 +82,7 @@ pub fn App.respond<S: std.Portable>(mut a: App<S>, wreq: http.WireRequest, rx: [
     } else {
         { mut c: Ctx<S> => default_outcome<S>(mut c) }
     }
-    let blank: fn(mut Ctx<S>, move Next<S>) = { mut c: Ctx<S>, move n: Next<S> => () }
+    let blank: fn(mut Ctx<S>, move Next<S>) = { mut _c: Ctx<S>, move _n: Next<S> => () }
     let table: [fn(mut Ctx<S>, move Next<S>); 16] = [blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank]
     for i in 0..a.mws.len() {
         table[i] = a.mws[i]

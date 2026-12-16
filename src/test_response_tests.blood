@@ -1,5 +1,6 @@
 namespace dracula
 
+@derive(Copy)
 priv struct TR {}
 
 priv fn binary(mut c: Ctx<TR>) {
@@ -45,7 +46,7 @@ test "TestResponse json decodes values and fails on non-JSON" {
     app.get("/ok", json_ok)
     app.get("/bad", json_bad)
     let ok = app.call(.Get, "/ok")?
-    let value: u64 = try { ok.json<u64>()? } catch { _ => 0 }
+    let value: u64 = try { ok.json<u64>()? } catch { BadJson { .. } => 0 }
     assert value == 42
     let bad = app.call(.Get, "/bad")?
     let failed: Result<u64, BadJson> = try ok_bad_json(bad)

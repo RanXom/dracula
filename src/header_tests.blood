@@ -1,5 +1,6 @@
 namespace dracula
 
+@derive(Copy)
 priv struct H {}
 
 priv fn show_header(mut c: Ctx<H>) {

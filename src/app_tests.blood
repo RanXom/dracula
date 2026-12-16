@@ -1,5 +1,6 @@
 namespace dracula
 
+@derive(Copy)
 priv struct Counter { hits: u64 }
 
 priv fn hello(mut c: Ctx<Counter>) {
