@@ -1,0 +1,30 @@
+namespace example.auth
+
+test "missing or wrong bearer tokens are rejected" {
+    let app = build_app("letmein")
+    defer dracula.App.close(move app)
+    let missing = app.call(.Get, "/secret")?
+    assert missing.status() == 401
+    assert missing.text() == "unauthorized\n"
+    assert (missing.header("WWW-Authenticate") ?? "") == "Bearer"
+    let wrong = app.call(.Get, "/secret", "Authorization: Bearer nope\r\n")?
+    assert wrong.status() == 401
+}
+
+test "a valid bearer token reaches the handler" {
+    let app = build_app("letmein")
+    defer dracula.App.close(move app)
+    let res = app.call(.Get, "/secret", "Authorization: Bearer letmein\r\n")?
+    assert res.status() == 200
+    assert (res.header("Content-Type") ?? "") == "application/json"
+    assert res.text().contains("classified")
+}
+
+test "middleware guards unknown routes too" {
+    let app = build_app("letmein")
+    defer dracula.App.close(move app)
+    let res = app.call(.Get, "/not-a-route")?
+    assert res.status() == 401
+    let authed = app.call(.Get, "/not-a-route", "Authorization: Bearer letmein\r\n")?
+    assert authed.status() == 404
+}
