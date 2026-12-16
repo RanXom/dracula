@@ -42,3 +42,29 @@ test "a note can be fetched by id and missing ids return 404" {
     assert missing.status() == 404
     assert missing.text() == "Not Found\n"
 }
+
+test "PUT updates a note and DELETE removes it" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let _ = app.call(.Post, "/notes", "", r#"{"text":"before"}"#)?
+    let changed = app.call(.Put, "/notes/1", "", r#"{"text":"after"}"#)?
+    assert changed.status() == 200
+    let note: Note = try { changed.json<Note>()? } catch { dracula.BadJson { .. } => Note { id: 0, text: "" } }
+    assert note.text == "after"
+    let removed = app.call(.Delete, "/notes/1")?
+    assert removed.status() == 204
+    assert removed.text() == ""
+    let gone = app.call(.Get, "/notes/1")?
+    assert gone.status() == 404
+    let again = app.call(.Delete, "/notes/1")?
+    assert again.status() == 404
+}
+
+test "updating a missing note returns 404 and bad JSON returns 422" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let missing = app.call(.Put, "/notes/77", "", r#"{"text":"x"}"#)?
+    assert missing.status() == 404
+    let bad = app.call(.Put, "/notes/77", "", "nope")?
+    assert bad.status() == 422
+}
