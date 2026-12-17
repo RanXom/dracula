@@ -161,3 +161,12 @@ test "pattern and path helpers reflect matched templates" {
     let res = app.call(.Get, "/users/7")?
     assert res.text() == "hit /users/{id} /users/7\n"
 }
+test "OPTIONS on a known path returns 405 with Allow unless registered" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/known", hit)
+    let res = app.call(.Options, "/known")?
+    assert res.status() == 405
+    let allow = res.header("Allow") ?? ""
+    assert allow.contains("GET")
+}
