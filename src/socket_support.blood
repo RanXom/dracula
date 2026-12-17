@@ -25,11 +25,20 @@ priv fn fixture_json(mut c: Ctx<FixtureState>) {
     c.json(200, FixtureJson { ok: true })
 }
 
+priv fn fixture_big(mut c: Ctx<FixtureState>) {
+    let body: str = std.text.with_capacity(300_000)
+    for _ in 0..300_000 {
+        body.push("x")
+    }
+    c.text(200, body)
+}
+
 priv fn build_fixture_app() -> App<FixtureState> {
     let app = App.new(FixtureState { calls: 0 })
     app.get("/hello", fixture_hello)
     app.post("/echo", fixture_echo)
     app.get("/json", fixture_json)
+    app.get("/big", fixture_big)
     app
 }
 

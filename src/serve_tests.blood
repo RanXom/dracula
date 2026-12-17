@@ -32,3 +32,15 @@ test "serve_with reports a bind failure and releases the app" {
         assert outcome == "io error"
     }
 }
+
+@timeout(ms: 5000)
+test "reuseport listeners can share one address" {
+    provide { std.sys.Net.Live } {
+        let first = open_listener(Config { port: 0, reuseport: true })?
+        defer std.sys.Net.close_quiet(move first)
+        let port = std.sys.Net.local_port(first)?
+        let second = open_listener(Config { port, reuseport: true })?
+        defer std.sys.Net.close_quiet(move second)
+        assert std.sys.Net.local_port(second) == port
+    }
+}
