@@ -1,0 +1,34 @@
+namespace dracula
+
+test "http config mapping copies the documented limits" {
+    let cfg = Config {
+        max_body: 4096,
+        idle_ms: 123,
+        write_ms: 456,
+    }
+    let mapped = http_config(cfg)
+    assert mapped.max_body == 4096
+    assert mapped.idle_ms == 123
+    assert mapped.write_ms == 456
+    let defaults = http_config(Config.default())
+    assert defaults.max_body == 1_048_576
+    assert defaults.idle_ms == 60_000
+    assert defaults.write_ms == 30_000
+}
+
+@timeout(ms: 5000)
+test "serve_with reports a bind failure and releases the app" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Signals.Test } {
+        let busy = http.listen(0)?
+        defer std.sys.Net.close_quiet(move busy)
+        let port = std.sys.Net.local_port(busy)?
+        let outcome: str = try {
+            serve_with(build_fixture_app(), Config { port })?
+            "served"
+        } catch {
+            std.sys.IoError { .. } => "io error",
+            _ => "other error",
+        }
+        assert outcome == "io error"
+    }
+}
