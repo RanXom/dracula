@@ -1,0 +1,76 @@
+/// Server entry points: bind, signals, graceful drain, and scoped serving.
+namespace dracula
+
+priv fn http_config(cfg: Config) -> http.Config {
+    let base = http.Config {}
+    http.Config {
+        max_body: cfg.max_body,
+        idle_ms: cfg.idle_ms,
+        write_ms: cfg.write_ms,
+        ..base
+    }
+}
+
+priv fn open_listener(cfg: Config) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    if cfg.reuseport {
+        http.listen_reuseport_on(cfg.addr, cfg.port)?
+    } else {
+        http.listen_on(cfg.addr, cfg.port)?
+    }
+}
+
+/// Serves an app with default configuration and graceful signal shutdown.
+///
+/// Binds `127.0.0.1:8080`, watches SIGINT and SIGTERM, drains for the configured
+/// drain time, and releases app state on every recoverable exit path.
+pub fn serve<S: std.Portable>(move app: App<S>) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { BuildError, std.sys.IoError } {
+    serve_with(move app, Config.default())?
+}
+
+/// Serves an app with explicit configuration and graceful signal shutdown.
+///
+/// State is released when the app fails to compile, when binding or signal setup
+/// fails, and after the server stops. Runtime traps skip this cleanup.
+pub fn serve_with<S: std.Portable>(move app: App<S>, cfg: Config) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { BuildError, std.sys.IoError } {
+    let built: Result<(), BuildError> = try app.finish()
+    match built {
+        .Ok(_) => (),
+        .Err(err) => {
+            App.close(move app)
+            fail err
+        },
+    }
+    let adapter = Adapter { app }
+    defer App.close(move adapter.app)
+    let listener: std.os.Fd = open_listener(cfg)?
+    defer std.sys.Net.close(move listener) ?? ()
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let options = http.ServeOptions {
+        addr: cfg.addr,
+        config: http_config(cfg),
+        max_conns: cfg.max_conns,
+        tick_ms: .None,
+        drain_ms: cfg.drain_ms,
+    }
+    http.serve_on_signals_handler_plain(listener, mut adapter, signals, options)?
+}
+
+/// Serves an app on a caller-owned pre-bound listener until the enclosing task
+/// scope is cancelled.
+///
+/// The caller keeps ownership of `listener` and closes it. `serve_on` has no
+/// signal watcher and no drain; it exists for embedding and real-socket tests.
+pub fn serve_on<S: std.Portable>(listener: std.os.Fd, move app: App<S>, cfg: Config) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BuildError, std.sys.IoError } {
+    let built: Result<(), BuildError> = try app.finish()
+    match built {
+        .Ok(_) => (),
+        .Err(err) => {
+            App.close(move app)
+            fail err
+        },
+    }
+    let adapter = Adapter { app }
+    defer App.close(move adapter.app)
+    http.serve_handler(listener, mut adapter, http_config(cfg), cfg.max_conns)?
+}

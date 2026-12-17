@@ -1,0 +1,43 @@
+/// Bearer-token middleware example.
+namespace example.auth
+
+@derive(std.Json, Eq, Show)
+struct Secret {
+    message: str,
+}
+
+pub struct AuthState {
+    token: str,
+}
+
+fn require_bearer(mut c: dracula.Ctx<AuthState>, move next: dracula.Next<AuthState>) {
+    let expected = std.sync.Shared.with_mutex(c.state, { s => s.token.clone() })
+    let allowed = match c.bearer() {
+        .Some(value) => value == expected,
+        .None => false,
+    }
+    if allowed {
+        next.run(mut c)
+    } else {
+        let _ = c.set_header("WWW-Authenticate", "Bearer")
+        c.text(401, "unauthorized\n")
+    }
+}
+
+fn secret(mut c: dracula.Ctx<AuthState>) {
+    c.json(200, Secret { message: "classified" })
+}
+
+/// Builds the auth example around one accepted token.
+pub fn build_app(move token: str) -> dracula.App<AuthState> {
+    let app = dracula.App.new(AuthState { token })
+    app.use(require_bearer)
+    app.get("/secret", secret)
+    app
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        dracula.serve(build_app("letmein"))?
+    }
+}

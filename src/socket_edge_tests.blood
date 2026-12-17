@@ -1,0 +1,40 @@
+namespace dracula
+
+@timeout(ms: 5000)
+test "Connection: close is honored and ambiguous framing is refused" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let close_fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move close_fd)
+                send_text(close_fd, "GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+                let close_reply = recv_to_eof(close_fd)?
+                assert close_reply.contains("HTTP/1.1 200 OK")
+                assert close_reply.contains("Connection: close")
+
+                let bad_fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move bad_fd)
+                send_text(bad_fd, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")?
+                let bad_reply = recv_to_eof(bad_fd)?
+                assert bad_reply.contains("400")
+                assert !bad_reply.contains("200 OK")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}

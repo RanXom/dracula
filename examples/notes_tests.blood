@@ -1,0 +1,70 @@
+namespace example.notes
+
+test "empty notes list returns an empty JSON array" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let res = app.call(.Get, "/notes")?
+    assert res.status() == 200
+    assert res.text() == "[]"
+}
+
+test "creating a note stores it and returns 201" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let res = app.call(.Post, "/notes", "", r#"{"text":"first"}"#)?
+    assert res.status() == 201
+    let made: Note = try { res.json<Note>()? } catch { dracula.BadJson { .. } => Note { id: 0, text: "" } }
+    assert made.id == 1
+    assert made.text == "first"
+    let list = app.call(.Get, "/notes")?
+    assert list.text().contains(r#""id":1"#)
+    assert list.text().contains(r#""text":"first""#)
+}
+
+test "invalid JSON on create returns 422" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let res = app.call(.Post, "/notes", "", "not json")?
+    assert res.status() == 422
+    assert res.text() == "Unprocessable Content\n"
+}
+
+test "a note can be fetched by id and missing ids return 404" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let _ = app.call(.Post, "/notes", "", r#"{"text":"alpha"}"#)?
+    let _ = app.call(.Post, "/notes", "", r#"{"text":"beta"}"#)?
+    let one = app.call(.Get, "/notes/1")?
+    assert one.status() == 200
+    let note: Note = try { one.json<Note>()? } catch { dracula.BadJson { .. } => Note { id: 0, text: "" } }
+    assert note.text == "alpha"
+    let missing = app.call(.Get, "/notes/99")?
+    assert missing.status() == 404
+    assert missing.text() == "Not Found\n"
+}
+
+test "PUT updates a note and DELETE removes it" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let _ = app.call(.Post, "/notes", "", r#"{"text":"before"}"#)?
+    let changed = app.call(.Put, "/notes/1", "", r#"{"text":"after"}"#)?
+    assert changed.status() == 200
+    let note: Note = try { changed.json<Note>()? } catch { dracula.BadJson { .. } => Note { id: 0, text: "" } }
+    assert note.text == "after"
+    let removed = app.call(.Delete, "/notes/1")?
+    assert removed.status() == 204
+    assert removed.text() == ""
+    let gone = app.call(.Get, "/notes/1")?
+    assert gone.status() == 404
+    let again = app.call(.Delete, "/notes/1")?
+    assert again.status() == 404
+}
+
+test "updating a missing note returns 404 and bad JSON returns 422" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let missing = app.call(.Put, "/notes/77", "", r#"{"text":"x"}"#)?
+    assert missing.status() == 404
+    let bad = app.call(.Put, "/notes/77", "", "nope")?
+    assert bad.status() == 422
+}
