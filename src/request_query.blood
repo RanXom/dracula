@@ -21,7 +21,8 @@ priv fn bytes_eq_str(bytes: [u8], start: u64, target: str) -> bool {
     true
 }
 
-/// Returns the path parameter named `name`, percent-decoded.
+/// Returns the path parameter named `name`, percent-decoded. Names come from the matched route
+/// pattern, in the order the pattern walks captures.
 ///
 /// Names come from the matched route pattern (`{name}` or `*name`). Malformed
 /// escapes and invalid UTF-8 return `None`.
