@@ -98,3 +98,15 @@ test "percent-decoded NUL bytes are preserved in query values" {
     let res = app.call(.Get, "/q?x=%00")?
     assert res.text() == "len=1 byte=0\n"
 }
+priv fn query_literal(mut c: Ctx<E>) {
+    let value = c.query("v") ?? "-"
+    c.text(200, "v=$value\n")
+}
+
+test "query values keep equals signs and semicolons" {
+    let app = App.new(E {})
+    defer App.close(move app)
+    app.get("/q", query_literal)
+    let res = app.call(.Get, "/q?v=a=b;c")?
+    assert res.text() == "v=a=b;c\n"
+}
