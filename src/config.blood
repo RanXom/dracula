@@ -7,7 +7,8 @@ pub const LOOPBACK: u32 = 2130706433
 /// IPv4 wildcard address in host byte order (`0.0.0.0`).
 pub const ANY_ADDR: u32 = 0
 
-/// Methods Dracula can register for a route.
+/// Methods Dracula can register for a route. Every helper (`get`, `post`, and the rest) maps
+/// to one variant; `route` takes any variant directly.
 ///
 /// `CONNECT` stays out because the `pkg/http` shell refuses it with `501` before
 /// a handler runs.
@@ -70,7 +71,8 @@ pub fn Method.name(m: Method) -> str {
     }
 }
 
-/// Server limits and bind options.
+/// Server limits and bind options. Clone it with `Config { ..Config.default() }` and pass the
+/// result to `serve_with` or `serve_on`.
 ///
 /// Defaults match `pkg/http` where a matching knob exists. The default bind is
 /// `127.0.0.1:8080`, which never exposes a development server to a network by accident.

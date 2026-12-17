@@ -4,7 +4,8 @@ namespace dracula
 /// Maximum number of middleware functions in one app chain.
 pub const MAX_MIDDLEWARE: u64 = 16
 
-/// Holds the remaining middleware functions and the final route handler.
+/// Holds the remaining middleware functions and the final route handler. Middleware receive it
+/// by value and advance the chain with `run`.
 ///
 /// `Next` copies a fixed table of function pointers plus two counters. It does
 /// not allocate, and its chain depth is bounded by `MAX_MIDDLEWARE`.
