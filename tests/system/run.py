@@ -101,6 +101,43 @@ def expect(cond, message):
         raise AssertionError(message)
 
 
+def raw_exchange(payload, timeout=3.0):
+    with socket.create_connection(("127.0.0.1", PORT), timeout=timeout) as sock:
+        sock.sendall(payload)
+        sock.settimeout(timeout)
+        chunks = []
+        try:
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+        except (ConnectionResetError, socket.timeout):
+            pass
+        return b"".join(chunks)
+
+
+def scenario_wire_limits(binary):
+    with Server(binary) as srv:
+        reply = raw_exchange(b"BADREQUEST\r\n\r\n")
+        expect(b"400" in reply, f"malformed status {reply[:80]!r}")
+        headers = "".join(f"X-H{i}: v\r\n" for i in range(33))
+        reply = raw_exchange(("GET / HTTP/1.1\r\nHost: x\r\n" + headers + "Connection: close\r\n\r\n").encode())
+        expect(b"431" in reply, f"header limit status {reply[:80]!r}")
+        long_target = "/" + "a" * 9000
+        reply = raw_exchange(f"GET {long_target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
+        expect(b"414" in reply, f"target limit status {reply[:80]!r}")
+        reply = raw_exchange(
+            b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1048577\r\nConnection: close\r\n\r\n"
+        )
+        expect(b"413" in reply, f"body limit status {reply[:80]!r}")
+        # The server still serves a valid request after refusals.
+        status, _, body = request("GET", "/")
+        expect(status == 200 and b"hello" in body, f"server unhealthy after refusals {status} {body!r}")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"wire SIGTERM rc {rc}")
+
+
 def scenario_hello(binary):
     with Server(binary) as srv:
         status, headers, body = request("GET", "/")
@@ -144,6 +181,22 @@ def scenario_notes(binary):
         expect(rc == 0, f"notes SIGTERM rc {rc} {err!r}")
 
 
+def scenario_auth(binary):
+    with Server(binary) as srv:
+        status, headers, body = request("GET", "/secret")
+        expect(status == 401 and body == b"unauthorized\n", f"missing token {status} {body!r}")
+        expect(headers.get("WWW-Authenticate") == "Bearer", f"auth header {headers}")
+        status, _, _ = request("GET", "/secret", {"Authorization": "Bearer wrong"})
+        expect(status == 401, f"wrong token {status}")
+        status, headers, body = request("GET", "/secret", {"Authorization": "Bearer letmein"})
+        expect(status == 200 and b"classified" in body, f"valid token {status} {body!r}")
+        expect(headers.get("Content-Type") == "application/json", f"json type {headers}")
+        status, _, _ = request("GET", "/elsewhere")
+        expect(status == 401, f"unauthed unknown route {status}")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"auth SIGTERM rc {rc}")
+
+
 def main():
     hello = build("example.hello.main", "hello")
     scenario_hello(hello)
@@ -151,6 +204,11 @@ def main():
     notes = build("example.notes.main", "notes")
     scenario_notes(notes)
     print("system: notes ok")
+    auth = build("example.auth.main", "auth")
+    scenario_auth(auth)
+    print("system: auth ok")
+    scenario_wire_limits(hello)
+    print("system: wire limits ok")
     return 0
 
 
