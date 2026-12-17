@@ -73,3 +73,15 @@ test "header lookup is not confused by a value containing a colon" {
     let res = app.call(.Get, "/", "X-Test: a:b:c\r\n")?
     assert res.text() == "a=a:b:c b=a:b:c\n"
 }
+priv fn empty_header_name(mut c: Ctx<H>) {
+    let value = c.header("") ?? "missing"
+    c.text(200, "value=$value\n")
+}
+
+test "empty header names return none" {
+    let app = App.new(H {})
+    defer App.close(move app)
+    app.get("/", empty_header_name)
+    let res = app.call(.Get, "/", "X-Test: 1\r\n")?
+    assert res.text() == "value=missing\n"
+}
