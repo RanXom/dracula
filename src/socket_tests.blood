@@ -55,19 +55,7 @@ priv fn two_socket(mut c: Ctx<SockState>) {
     c.text(200, "two\n")
 }
 
-priv fn send_text(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
-    let bytes = std.bytes.of_str(text)
-    std.sys.Net.send(fd, bytes)?
-}
 
-priv fn recv_until(fd: std.os.Fd, marker: str, mut buf: std.bytes.Bytes) -> str needs { std.sys.Net } fails { std.sys.IoError } {
-    loop {
-        let text = std.text.from_utf8_lossy(buf.view_of())
-        if text.contains(marker) { return text }
-        let n = std.sys.Net.recv(fd, mut buf)?
-        if n == 0 { return std.text.from_utf8_lossy(buf.view_of()) }
-    }
-}
 
 @timeout(ms: 5000)
 test "keep-alive reuses one connection for two requests" {
@@ -89,6 +77,44 @@ test "keep-alive reuses one connection for two requests" {
                 send_text(fd, "GET /two HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
                 let second = recv_until(fd, "two\n", mut buf)?
                 assert second.contains("two\n")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let app = App.new(SockState {})
+            app.get("/one", one_socket)
+            app.get("/two", two_socket)
+            let outcome: str = try {
+                serve_on(listener, app, Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
+
+
+@timeout(ms: 5000)
+test "pipelined requests are answered in order" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                send_text(fd, "GET /one HTTP/1.1\r\nHost: x\r\n\r\nGET /two HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+                let text = recv_to_eof(fd)?
+                let p1 = text.find("one\n") ?? 99999
+                let p2 = text.find("two\n") ?? 99999
+                assert p1 < p2
+                assert text.contains("HTTP/1.1 200 OK")
                 std.tasks.CancelToken.cancel(child_tok)
             }
             let app = App.new(SockState {})

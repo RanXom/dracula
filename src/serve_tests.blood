@@ -41,6 +41,6 @@ test "reuseport listeners can share one address" {
         let port = std.sys.Net.local_port(first)?
         let second = open_listener(Config { port, reuseport: true })?
         defer std.sys.Net.close_quiet(move second)
-        assert std.sys.Net.local_port(second) == port
+        assert std.sys.Net.local_port(second)? == port
     }
 }

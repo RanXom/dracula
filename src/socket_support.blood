@@ -11,6 +11,11 @@ priv struct FixtureJson {
     ok: bool,
 }
 
+@derive(std.Json)
+priv struct FixtureText {
+    text: str,
+}
+
 priv fn fixture_hello(mut c: Ctx<FixtureState>) {
     std.sync.Shared.with_mutex(c.state, { mut s => s.calls += 1 })
     c.text(200, "hello socket\n")
@@ -23,6 +28,33 @@ priv fn fixture_echo(mut c: Ctx<FixtureState>) {
 
 priv fn fixture_json(mut c: Ctx<FixtureState>) {
     c.json(200, FixtureJson { ok: true })
+}
+
+priv fn fixture_item(mut c: Ctx<FixtureState>) {
+    let id = c.param_u64("id") ?? 0
+    let page = c.query_u64("page") ?? 0
+    let tag = c.header("X-Tag") ?? "-"
+    c.text(200, "id=$id page=$page tag=$tag\n")
+}
+
+priv fn fixture_json_echo_inner(mut c: Ctx<FixtureState>) -> () fails { BadJson } {
+    let body: FixtureText = c.body_json()?
+    c.text(200, "text=${body.text}\n")
+}
+
+priv fn fixture_json_echo(mut c: Ctx<FixtureState>) {
+    c.wrap(try fixture_json_echo_inner(mut c))
+}
+
+priv fn fixture_headers(mut c: Ctx<FixtureState>) {
+    let _ = c.set_header("X-One", "1")
+    let _ = c.add_header("Set-Cookie", "a=1")
+    let _ = c.add_header("Set-Cookie", "b=2")
+    c.text(200, "ok")
+}
+
+priv fn fixture_empty(mut c: Ctx<FixtureState>) {
+    c.no_content()
 }
 
 priv fn fixture_big(mut c: Ctx<FixtureState>) {
@@ -39,6 +71,10 @@ priv fn build_fixture_app() -> App<FixtureState> {
     app.post("/echo", fixture_echo)
     app.get("/json", fixture_json)
     app.get("/big", fixture_big)
+    app.get("/items/{id}", fixture_item)
+    app.post("/json-echo", fixture_json_echo)
+    app.get("/headers", fixture_headers)
+    app.get("/empty", fixture_empty)
     app
 }
 
