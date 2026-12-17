@@ -89,7 +89,8 @@ pub fn Ctx.wrap<S: std.Portable, E: ToStatus>(mut c: Ctx<S>, result: Result<(), 
     }
 }
 
-/// Request method as a Dracula `Method`.
+/// Request method as a Dracula `Method`. HEAD fallback reports `Head` while the matched route
+/// keeps its GET handler.
 ///
 /// The shell refuses `CONNECT` before dispatch, so the fallback to `Get` is
 /// unreachable for parsed requests.
@@ -97,7 +98,8 @@ pub fn Ctx.method<S: std.Portable>(c: Ctx<S>) -> Method {
     Method.from_http(c.req.method()) ?? Method.Get
 }
 
-/// Matched route template, or `""` when no route matched.
+/// Matched route template, or `""` when no route matched. Middleware can read it on 404 and
+/// 405 responses.
 pub fn Ctx.pattern<S: std.Portable>(c: Ctx<S>) -> str {
     c.req.pattern.clone()
 }
