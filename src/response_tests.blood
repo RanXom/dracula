@@ -212,3 +212,16 @@ test "bytes falls back to octet-stream for an invalid content type" {
     assert res.text() == "raw"
     assert res.header("X") is .None
 }
+priv fn replace_case_insensitive(mut c: Ctx<R>) {
+    let _ = c.set_header("X-Name", "first")
+    let _ = c.set_header("x-name", "second")
+    c.text(200, "ok")
+}
+
+test "set_header replaces names ASCII case-insensitively" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/", replace_case_insensitive)
+    let res = app.call(.Get, "/")?
+    assert (res.header("X-Name") ?? "") == "second"
+}
