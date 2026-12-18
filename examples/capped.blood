@@ -1,0 +1,14 @@
+/// Tiny server with a single-connection cap used by the overload system test.
+namespace example.capped
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        let app = dracula.App.new(())
+        app.get("/", root)
+        dracula.serve_with(app, dracula.Config { max_conns: 1 })?
+    }
+}
+
+fn root(mut c: dracula.Ctx<()>) {
+    c.text(200, "capped\n")
+}
