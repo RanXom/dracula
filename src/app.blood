@@ -7,7 +7,9 @@ priv struct Route<S> {
     handler: fn(mut Ctx<S>),
 }
 
-/// Application owning routes, middleware, shared state, and a compiled router.
+/// Application owning routes, middleware, shared state, and a compiled router. Build it with
+/// `App.new`, register routes with `get`/`post`/`route`, add middleware with `use`, then pass it
+/// to `serve` or `call`.
 ///
 /// `App<S>` is linear because it owns `Shared<Mutex<S>>`. Consume it with
 /// `serve`, `serve_with`, `serve_on`, or `close`.
@@ -32,7 +34,8 @@ pub fn App.new<S: std.Portable>(move state: S) -> App<S> {
     }
 }
 
-/// Registers one route for an explicit method and pattern.
+/// Registers one route for an explicit method and pattern. The handler receives `mut Ctx<S>`
+/// and must write a response into it.
 ///
 /// Registration is fail-free. Duplicate or invalid patterns surface when the
 /// router compiles in `finish`, `call`, or `serve`. Adding a route clears any
@@ -89,7 +92,8 @@ pub fn App.use<S: std.Portable>(mut a: App<S>, mw: fn(mut Ctx<S>, move Next<S>))
     }
 }
 
-/// Validates and compiles routes into the internal router.
+/// Validates and compiles routes into the internal router. A route conflict fails with a
+/// readable `BuildError` before any socket opens.
 ///
 /// Calling `finish` again on an unchanged app reuses the compiled router.
 pub fn App.finish<S: std.Portable>(mut a: App<S>) fails { BuildError } {

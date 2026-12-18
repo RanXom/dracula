@@ -166,3 +166,62 @@ test "TestResponse header lookup is case insensitive" {
     let res = app.call(.Get, "/")?
     assert (res.header("x-first") ?? "") == "2"
 }
+
+priv fn return_values(mut c: Ctx<R>) {
+    let ok_set = c.set_header("X-Good", "1")
+    let bad_set = c.set_header("Bad Name", "1")
+    let ok_add = c.add_header("X-Good", "2")
+    let bad_add = c.add_header("X-Good", "line\nbreak")
+    c.text(200, "set=$ok_set/$bad_set add=$ok_add/$bad_add\n")
+}
+
+priv fn add_content_type(mut c: Ctx<R>) {
+    let _ = c.add_header("Content-Type", "text/csv")
+    let _ = c.add_header("Content-Type", "text/plain")
+    c.text(200, "comma,separated")
+}
+
+priv fn bad_content_type(mut c: Ctx<R>) {
+    c.bytes(200, "not a type\r\nX: y", std.bytes.of_str("raw"))
+}
+
+test "header helpers return true for valid input and false for invalid input" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/", return_values)
+    let res = app.call(.Get, "/")?
+    assert res.text() == "set=true/false add=true/false\n"
+    assert (res.header("X-Good") ?? "") == "1"
+}
+
+test "add_header on Content-Type keeps the last valid value" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/", add_content_type)
+    let res = app.call(.Get, "/")?
+    assert (res.header("Content-Type") ?? "") == "text/plain"
+    assert res.text() == "comma,separated"
+}
+
+test "bytes falls back to octet-stream for an invalid content type" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/", bad_content_type)
+    let res = app.call(.Get, "/")?
+    assert (res.header("Content-Type") ?? "") == "application/octet-stream"
+    assert res.text() == "raw"
+    assert res.header("X") is .None
+}
+priv fn replace_case_insensitive(mut c: Ctx<R>) {
+    let _ = c.set_header("X-Name", "first")
+    let _ = c.set_header("x-name", "second")
+    c.text(200, "ok")
+}
+
+test "set_header replaces names ASCII case-insensitively" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/", replace_case_insensitive)
+    let res = app.call(.Get, "/")?
+    assert (res.header("X-Name") ?? "") == "second"
+}

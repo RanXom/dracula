@@ -21,7 +21,8 @@ priv fn bytes_eq_str(bytes: [u8], start: u64, target: str) -> bool {
     true
 }
 
-/// Returns the path parameter named `name`, percent-decoded.
+/// Returns the path parameter named `name`, percent-decoded. Names come from the matched route
+/// pattern, in the order the pattern walks captures.
 ///
 /// Names come from the matched route pattern (`{name}` or `*name`). Malformed
 /// escapes and invalid UTF-8 return `None`.
@@ -79,7 +80,7 @@ priv fn find_byte_in_bytes_str(s: str, from: u64, to: u64, needle: u8) -> u64 {
     to
 }
 
-/// Parses a decimal `u64`, returning `None` for junk or overflow.
+/// Parses a decimal `u64`, returning `None` for empty input, signs, junk or overflow.
 pub fn parse_u64_opt(s: str) -> Option<u64> {
     let value: u64 = try {
         std.num.parse_u64(s)?
@@ -90,7 +91,8 @@ pub fn parse_u64_opt(s: str) -> Option<u64> {
     .Some(value)
 }
 
-/// Returns the named path parameter parsed as decimal `u64`.
+/// Returns the named path parameter parsed as decimal `u64`. Missing names, junk and overflow
+/// all return `None`.
 pub fn Ctx.param_u64<S: std.Portable>(c: Ctx<S>, name: str) -> Option<u64> {
     match c.param(name) {
         .Some(raw) => parse_u64_opt(raw),
@@ -98,7 +100,8 @@ pub fn Ctx.param_u64<S: std.Portable>(c: Ctx<S>, name: str) -> Option<u64> {
     }
 }
 
-/// Returns the first query pair named `name`, decoded.
+/// Returns the first query pair named `name`, decoded. Keys decode with the same rules as
+/// values; later repeated keys are ignored.
 ///
 /// `%XX` escapes decode in keys and values, and `+` decodes as a space. A
 /// matching pair with malformed escapes returns `None`.
@@ -129,7 +132,7 @@ pub fn Ctx.query<S: std.Portable>(c: Ctx<S>, name: str) -> Option<str> {
     .None
 }
 
-/// Returns the named query value parsed as decimal `u64`.
+/// Returns the named query value parsed as decimal `u64`, or `None` when missing or invalid.
 pub fn Ctx.query_u64<S: std.Portable>(c: Ctx<S>, name: str) -> Option<u64> {
     match c.query(name) {
         .Some(raw) => parse_u64_opt(raw),

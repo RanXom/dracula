@@ -68,3 +68,27 @@ test "updating a missing note returns 404 and bad JSON returns 422" {
     let bad = app.call(.Put, "/notes/77", "", "nope")?
     assert bad.status() == 422
 }
+
+test "blank note text is rejected with 400 on create and update" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let create = app.call(.Post, "/notes", "", r#"{"text":"   "}"#)?
+    assert create.status() == 400
+    assert create.text() == "Bad Request\n"
+    let _ = app.call(.Post, "/notes", "", r#"{"text":"ok"}"#)?
+    let update = app.call(.Put, "/notes/1", "", r#"{"text":""}"#)?
+    assert update.status() == 400
+    let still = app.call(.Get, "/notes/1")?
+    assert still.text().contains("ok")
+}
+test "unsupported methods on a note return 405 with Allow" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let _ = app.call(.Post, "/notes", "", r#"{"text":"x"}"#)?
+    let res = app.call(.Patch, "/notes/1")?
+    assert res.status() == 405
+    let allow = res.header("Allow") ?? ""
+    assert allow.contains("GET")
+    assert allow.contains("PUT")
+    assert allow.contains("DELETE")
+}

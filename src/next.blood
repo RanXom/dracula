@@ -1,10 +1,12 @@
 /// Onion middleware continuation for Dracula applications.
 namespace dracula
 
-/// Maximum number of middleware functions in one app chain.
+/// Maximum number of middleware functions in one app chain. Exceeding it fails at build time
+/// with `BuildError.TooManyMiddleware`.
 pub const MAX_MIDDLEWARE: u64 = 16
 
-/// Holds the remaining middleware functions and the final route handler.
+/// Holds the remaining middleware functions and the final route handler. Middleware receive it
+/// by value and advance the chain with `run`.
 ///
 /// `Next` copies a fixed table of function pointers plus two counters. It does
 /// not allocate, and its chain depth is bounded by `MAX_MIDDLEWARE`.
@@ -16,7 +18,8 @@ pub struct Next<S> {
     priv handler: fn(mut Ctx<S>),
 }
 
-/// Runs the next middleware in the chain, or the route handler at the end.
+/// Runs the next middleware in the chain, or the route handler at the end. Middleware call this
+/// once; skipping it short-circuits the request.
 ///
 /// Call this once per middleware. Calling it twice runs the rest of the chain
 /// twice; the type cannot enforce single use without complicating the fixed

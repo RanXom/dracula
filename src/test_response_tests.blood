@@ -56,3 +56,19 @@ test "TestResponse json decodes values and fails on non-JSON" {
 priv fn ok_bad_json(res: TestResponse) -> u64 fails { BadJson } {
     res.json<u64>()?
 }
+test "TestResponse json fails on an empty body" {
+    let app = App.new(TR {})
+    defer App.close(move app)
+    app.get("/empty", empty_body)
+    let res = app.call(.Get, "/empty")?
+    let failed: Result<u64, BadJson> = try empty_json(res)
+    assert failed is .Err(_)
+}
+
+priv fn empty_body(mut c: Ctx<TR>) {
+    c.text(200, "")
+}
+
+priv fn empty_json(res: TestResponse) -> u64 fails { BadJson } {
+    res.json<u64>()?
+}

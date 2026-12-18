@@ -2,7 +2,8 @@
 /// HTTP/1.1 shell.
 namespace dracula
 
-/// Adapts an `App<S>` to `pkg/http`'s pure `Handler` trait.
+/// Adapts an `App<S>` to `pkg/http`'s pure `Handler` trait. The adapter passes the shell's
+/// request bytes to dispatch and serializes the returned response into the send buffer.
 struct Adapter<S> {
     priv app: App<S>,
 }

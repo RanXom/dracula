@@ -1,15 +1,14 @@
 /// Build failures and error-to-status mappings for Dracula.
 namespace dracula
 
-/// Failure raised while validating or compiling an application.
+/// Failure raised while validating or compiling an application. `message()` renders a short
+/// explanation for logs and test failures.
 @derive(Eq, Show)
 pub enum BuildError {
     /// Two routes conflict, or a pattern is invalid.
     RouteConflict { message: str },
     /// More middleware were registered than the fixed chain can hold.
     TooManyMiddleware { max: u64 },
-    /// A route was registered after the compiled table stopped accepting routes.
-    LateRoute { pattern: str },
 }
 
 /// Returns a human-readable explanation of a build failure.
@@ -17,13 +16,20 @@ pub fn BuildError.message(e: BuildError) -> str {
     match e {
         BuildError.RouteConflict { message } => message.clone(),
         BuildError.TooManyMiddleware { max } => "at most $max middleware functions are supported",
-        BuildError.LateRoute { pattern } => "cannot register route '$pattern' after serve started",
     }
 }
 
-/// Wraps a `pkg/http` route conflict with its readable diagnostic.
+/// Wraps a `pkg/http` route conflict with a short readable diagnostic naming the route.
 pub fn BuildError.route_conflict(e: http.RouteConflict) -> BuildError {
-    BuildError.RouteConflict { message: std.text.show(e) }
+    let message: str = match e {
+        http.RouteConflict.Duplicate { method, path, .. } => "duplicate route ${http.method_name(method)} $path",
+        http.RouteConflict.AmbiguousParam { first_path, second_path, .. } => "ambiguous parameter patterns '$first_path' and '$second_path'",
+        http.RouteConflict.AmbiguousAffix { first_path, second_path, .. } => "overlapping affix patterns '$first_path' and '$second_path'",
+        http.RouteConflict.DuplicateRouteId { id } => "duplicate route id $id",
+        http.RouteConflict.InvalidPattern { path, reason, .. } => "invalid route pattern '$path': $reason",
+        http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit } => "route table needs $worst_visits visits, above the limit $limit",
+    }
+    BuildError.RouteConflict { message }
 }
 
 /// Maps an error value to the HTTP status a handler should return.
@@ -56,7 +62,8 @@ impl ToStatus for std.sys.IoError {
     fn to_status(_e: Self) -> u16 { 500 }
 }
 
-/// Failure returned when a request body is not valid JSON for the expected type.
+/// Failure returned when a request body is not valid JSON for the expected type. It carries no
+/// payload so error bodies cannot echo raw request bytes.
 ///
 /// Maps to `422 Unprocessable Content` through `ToStatus`.
 @derive(Copy, Eq, Show)
