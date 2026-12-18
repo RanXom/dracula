@@ -153,6 +153,29 @@ def scenario_concurrent(binary):
         print(f"system: {workers * per_worker} keep-alive requests ok, rss={rss_kb} KiB")
 
 
+def scenario_expect_and_head(binary):
+    with Server(binary) as srv:
+        with socket.create_connection(("127.0.0.1", PORT), timeout=3.0) as sock:
+            sock.sendall(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")
+            sock.settimeout(3.0)
+            interim = sock.recv(4096)
+            expect(b"100 Continue" in interim, f"missing 100 Continue: {interim[:80]!r}")
+            sock.sendall(b"hello")
+            rest = b""
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                rest += chunk
+            expect(b"405 Method Not Allowed" in rest, f"POST / after continue: {rest[:80]!r}")
+        reply = raw_exchange(b"HEAD / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        expect(b"200 OK" in reply, f"HEAD status {reply[:80]!r}")
+        expect(b"Content-Length: 8" in reply, f"HEAD length {reply[:120]!r}")
+        expect(reply.endswith(b"\r\n\r\n"), f"HEAD carried a body: {reply[-20:]!r}")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"expect/head SIGTERM rc {rc}")
+
+
 def scenario_drain(binary):
     srv = Server(binary)
     srv.__enter__()
@@ -275,6 +298,8 @@ def main():
     print("system: drain ok")
     scenario_concurrent(hello)
     print("system: concurrency ok")
+    scenario_expect_and_head(hello)
+    print("system: expect and head ok")
     return 0
 
 
