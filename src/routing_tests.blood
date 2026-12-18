@@ -170,3 +170,16 @@ test "OPTIONS on a known path returns 405 with Allow unless registered" {
     let allow = res.header("Allow") ?? ""
     assert allow.contains("GET")
 }
+priv fn options_here(mut c: Ctx<()>) {
+    c.no_content()
+}
+
+test "explicit OPTIONS route overrides automatic 405" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get("/known", hit)
+    app.options("/known", options_here)
+    let res = app.call(.Options, "/known")?
+    assert res.status() == 204
+    assert res.header("Allow") is .None
+}
