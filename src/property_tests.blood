@@ -1,0 +1,41 @@
+namespace dracula
+
+@overflow(wrap)
+priv fn lcg_next(state: u64) -> u64 {
+    state * 6364136223846793005u64 + 1442695040888963407u64
+}
+
+test "decode_component never traps on arbitrary bytes" (seed: u64) {
+    let state: u64 = seed + 17
+    for _ in 0..64 {
+        let buf = std.bytes.Bytes.with_capacity(24)
+        for _ in 0..12 {
+            state = lcg_next(state)
+            buf.push_byte((state >> 24).to_u8())
+        }
+        let raw: [u8] = buf.view_of()
+        let decoded = decode_component(raw, true)
+        let ok = match decoded {
+            .Some(_) => true,
+            .None => true,
+        }
+        assert ok
+    }
+}
+
+test "decode_component round-trips generated alphanumeric text" (seed: u64) {
+    let state: u64 = seed + 99
+    let alphabet: [u8; 16] = b"abcdefghijklmnop"
+    for _ in 0..32 {
+        let raw = std.bytes.Bytes.with_capacity(16)
+        for _ in 0..8 {
+            state = lcg_next(state)
+            let idx: u64 = (state >> 32) % 16
+            raw.push_byte(alphabet[idx])
+        }
+        let raw_bytes: [u8] = raw.view_of()
+        let expected: str = std.bytes.to_str(raw_bytes) ?? "?"
+        let decoded = decode_component(raw_bytes, false) ?? "?"
+        assert decoded == expected
+    }
+}
