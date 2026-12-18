@@ -1,7 +1,8 @@
 /// Onion middleware continuation for Dracula applications.
 namespace dracula
 
-/// Maximum number of middleware functions in one app chain.
+/// Maximum number of middleware functions in one app chain. Exceeding it fails at build time
+/// with `BuildError.TooManyMiddleware`.
 pub const MAX_MIDDLEWARE: u64 = 16
 
 /// Holds the remaining middleware functions and the final route handler. Middleware receive it
