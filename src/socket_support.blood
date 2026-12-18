@@ -57,6 +57,23 @@ priv fn fixture_empty(mut c: Ctx<FixtureState>) {
     c.no_content()
 }
 
+priv fn fixture_text_none(mut c: Ctx<FixtureState>) {
+    match c.body_text() {
+        .Some(text) => c.text(200, "text:$text\n"),
+        .None => c.text(200, "none\n"),
+    }
+}
+
+priv fn fixture_binary(mut c: Ctx<FixtureState>) {
+    let body: Vec<u8> = [0u8, 255u8, 65u8]
+    c.bytes(200, "application/octet-stream", move body)
+}
+
+priv fn fixture_header_text(mut c: Ctx<FixtureState>) {
+    let value = c.header("X-Bin") ?? "none"
+    c.text(200, "h=$value\n")
+}
+
 priv fn fixture_big(mut c: Ctx<FixtureState>) {
     let body: str = std.text.with_capacity(300_000)
     for _ in 0..300_000 {
@@ -75,6 +92,9 @@ priv fn build_fixture_app() -> App<FixtureState> {
     app.post("/json-echo", fixture_json_echo)
     app.get("/headers", fixture_headers)
     app.get("/empty", fixture_empty)
+    app.post("/text-or-none", fixture_text_none)
+    app.get("/binary", fixture_binary)
+    app.get("/header-bin", fixture_header_text)
     app
 }
 
@@ -103,4 +123,17 @@ priv fn recv_until(fd: std.os.Fd, marker: str, mut buf: std.bytes.Bytes) -> str 
 
 priv fn connect_fixture(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
     std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+}
+
+priv fn send_bytes(fd: std.os.Fd, bytes: std.bytes.Bytes) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, bytes.view_of())?
+}
+
+priv fn recv_bytes_to_eof(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.with_capacity(512)
+    loop {
+        let n = std.sys.Net.recv(fd, mut buf)?
+        if n == 0 { break }
+    }
+    buf
 }
