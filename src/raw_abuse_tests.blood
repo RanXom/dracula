@@ -342,3 +342,52 @@ test "the HTTP/2 preface is refused" {
         }
     }
 }
+
+@timeout(ms: 5000)
+test "header count boundary accepts 32 and refuses 33" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let ok_fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move ok_fd)
+                let ok_req: str = std.text.with_capacity(512)
+                ok_req.push("GET /hello HTTP/1.0\r\nHost: x\r\n")
+                for i in 0..30 {
+                    ok_req.push("X-H$i: v\r\n")
+                }
+                ok_req.push("\r\n")
+                send_text(ok_fd, ok_req)?
+                let ok_text = recv_to_eof(ok_fd)?
+                assert ok_text.contains("200 OK")
+
+                let bad_fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move bad_fd)
+                let bad_req: str = std.text.with_capacity(512)
+                bad_req.push("GET /hello HTTP/1.1\r\nHost: x\r\n")
+                for i in 0..31 {
+                    bad_req.push("X-H$i: v\r\n")
+                }
+                bad_req.push("Connection: close\r\n\r\n")
+                send_text(bad_fd, bad_req)?
+                let bad_text = recv_to_eof(bad_fd)?
+                assert bad_text.contains("431")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
