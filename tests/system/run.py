@@ -153,6 +153,35 @@ def scenario_concurrent(binary):
         print(f"system: {workers * per_worker} keep-alive requests ok, rss={rss_kb} KiB")
 
 
+def scenario_startup_and_restart(binary):
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    blocker.bind(("127.0.0.1", PORT))
+    blocker.listen(1)
+    try:
+        proc = subprocess.Popen([str(binary)], cwd=BUILD_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            out, err = proc.communicate(timeout=4.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            raise AssertionError("server did not fail when the port was busy")
+        expect(proc.returncode != 0, f"busy port exit code {proc.returncode}")
+        expect(len(out) + len(err) > 0, "busy port failure printed no diagnostic")
+    finally:
+        blocker.close()
+    with Server(binary) as srv:
+        status, _, body = request("GET", "/")
+        expect(status == 200 and b"hello" in body, f"first start {status} {body!r}")
+        os.kill(srv.proc.pid, signal.SIGKILL)
+        srv.proc.wait(timeout=2.0)
+    with Server(binary) as srv2:
+        status, _, body = request("GET", "/")
+        expect(status == 200 and b"hello 1" in body, f"restart after kill {status} {body!r}")
+        rc, _, _ = srv2.stop(signal.SIGTERM)
+        expect(rc == 0, f"restart SIGTERM rc {rc}")
+
+
 def scenario_expect_and_head(binary):
     with Server(binary) as srv:
         with socket.create_connection(("127.0.0.1", PORT), timeout=3.0) as sock:
@@ -300,6 +329,8 @@ def main():
     print("system: concurrency ok")
     scenario_expect_and_head(hello)
     print("system: expect and head ok")
+    scenario_startup_and_restart(hello)
+    print("system: startup and restart ok")
     return 0
 
 
