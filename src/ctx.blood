@@ -126,7 +126,8 @@ pub fn Ctx.bearer<S: std.Portable>(c: Ctx<S>) -> Option<str> {
     c.req.bearer()
 }
 
-/// Borrows the request body bytes.
+/// Borrows the request body bytes until the next mutation of `c`. Copy the slice before
+/// calling a response helper if the body must outlive that borrow.
 pub fn Ctx.body_bytes<S: std.Portable>(c: Ctx<S>) -> [u8] from { c } {
     c.req.body_bytes()
 }
