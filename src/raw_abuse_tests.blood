@@ -279,3 +279,66 @@ test "chunk extensions decode the chunk body" {
         }
     }
 }
+
+@timeout(ms: 5000)
+test "HTTP/1.0 requests close after the response" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move fd)
+                send_text(fd, "GET /hello HTTP/1.0\r\nHost: x\r\n\r\n")?
+                let text = recv_to_eof(fd)?
+                assert text.contains("200 OK")
+                assert text.ends_with("hello socket\n")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
+
+@timeout(ms: 5000)
+test "the HTTP/2 preface is refused" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move fd)
+                send_text(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")?
+                let text = recv_to_eof(fd)?
+                assert text.contains("501")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
