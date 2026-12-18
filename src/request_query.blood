@@ -100,7 +100,8 @@ pub fn Ctx.param_u64<S: std.Portable>(c: Ctx<S>, name: str) -> Option<u64> {
     }
 }
 
-/// Returns the first query pair named `name`, decoded.
+/// Returns the first query pair named `name`, decoded. Keys decode with the same rules as
+/// values; later repeated keys are ignored.
 ///
 /// `%XX` escapes decode in keys and values, and `+` decodes as a space. A
 /// matching pair with malformed escapes returns `None`.
