@@ -14,24 +14,25 @@ pub fn TestResponse.status(r: TestResponse) -> u16 {
     r.res.status
 }
 
-/// Returns the first header matching `name`, ASCII case-insensitively.
+/// Returns the first header matching `name`, ASCII case-insensitively, including body helper
+/// content types and pending headers applied by middleware.
 pub fn TestResponse.header(r: TestResponse, name: str) -> Option<str> {
     r.res.header(name)
 }
 
-/// Returns the response body decoded as UTF-8 with replacement characters for
-/// invalid sequences. Use `bytes()` for exact data.
+/// Returns the response body decoded as UTF-8 with replacement characters for invalid
+/// sequences. Assertions on text use this; exact byte checks use `bytes()`.
 pub fn TestResponse.text(r: TestResponse) -> str {
     let raw: [u8] = r.res.body.as_bytes()
     std.text.from_utf8_lossy(raw)
 }
 
-/// Borrows the raw response body bytes.
+/// Borrows the raw response body bytes. The view is valid while the response lives.
 pub fn TestResponse.bytes(r: TestResponse) -> [u8] from { r } {
     r.res.body.as_bytes()
 }
 
-/// Decodes the response body as JSON `T`.
+/// Decodes the response body as JSON `T`, failing with `BadJson` on invalid UTF-8 or JSON.
 pub fn TestResponse.json<T: std.Json>(r: TestResponse) -> T fails { BadJson } {
     let raw: [u8] = r.res.body.as_bytes()
     let text: str = try {
