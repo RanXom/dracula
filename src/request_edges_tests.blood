@@ -110,3 +110,16 @@ test "query values keep equals signs and semicolons" {
     let res = app.call(.Get, "/q?v=a=b;c")?
     assert res.text() == "v=a=b;c\n"
 }
+
+priv fn query_empty_name(mut c: Ctx<E>) {
+    let value = c.query("") ?? "none"
+    c.text(200, "value=$value\n")
+}
+
+test "empty query names always return none" {
+    let app = App.new(E {})
+    defer App.close(move app)
+    app.get("/q", query_empty_name)
+    let res = app.call(.Get, "/q?=x&a=1")?
+    assert res.text() == "value=none\n"
+}
