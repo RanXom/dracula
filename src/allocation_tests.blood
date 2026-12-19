@@ -1,0 +1,35 @@
+namespace dracula
+
+@derive(Copy)
+priv struct AllocState {}
+
+priv fn ok_text(mut c: Ctx<AllocState>) {
+    c.text(200, "ok\n")
+}
+
+test "steady-state dispatch keeps heap allocations bounded" {
+    let app = App.new(AllocState {})
+    defer App.close(move app)
+    app.get("/ok", ok_text)
+    let built: Result<(), BuildError> = try app.finish()
+    built?
+    let raw = std.bytes.of_str("GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
+    let scan: u64 = 0
+    let req: http.WireRequest = match http.next_request(raw, mut scan, 1024) {
+        .Whole { req } => req,
+        .Refused { status: _, at: _ } => fail BuildError.RouteConflict { message: "parse" },
+        .More => fail BuildError.RouteConflict { message: "more" },
+    }
+    for _ in 0..8 {
+        let response = app.respond(req, raw)
+        assert response.status == 200
+    }
+    let before = std.perf.heap_allocs()
+    for _ in 0..32 {
+        let response = app.respond(req, raw)
+        assert response.status == 200
+    }
+    let after = std.perf.heap_allocs()
+    let delta = after - before
+    assert delta == 0
+}

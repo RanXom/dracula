@@ -106,6 +106,7 @@ pub fn Ctx.param_u64<S: std.Portable>(c: Ctx<S>, name: str) -> Option<u64> {
 /// `%XX` escapes decode in keys and values, and `+` decodes as a space. A
 /// matching pair with malformed escapes returns `None`.
 pub fn Ctx.query<S: std.Portable>(c: Ctx<S>, name: str) -> Option<str> {
+    if name.len() == 0 { return .None }
     let raw: [u8] = c.req.query()
     let len: u64 = raw.len
     let at: u64 = 0

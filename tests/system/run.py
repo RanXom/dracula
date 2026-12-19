@@ -118,6 +118,20 @@ def raw_exchange(payload, timeout=3.0):
         return b"".join(chunks)
 
 
+def scenario_body_limits(binary):
+    with Server(binary) as srv:
+        ok_payload = json.dumps({"text": "x" * 200_000}).encode()
+        status, _, body = request("POST", "/notes", {"Content-Type": "application/json"}, ok_payload, timeout=8.0)
+        expect(status == 201, f"200k note status {status} {body[:80]!r}")
+        big_payload = b'{"text":"' + b"x" * (1_048_576) + b'"}'
+        status, _, _ = request("POST", "/notes", {"Content-Type": "application/json"}, big_payload, timeout=8.0)
+        expect(status == 413, f"over-limit status {status}")
+        status, _, _ = request("GET", "/notes")
+        expect(status == 200, f"server unhealthy after limit refusal: {status}")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"body limits SIGTERM rc {rc}")
+
+
 def scenario_concurrent(binary):
     with Server(binary) as srv:
         workers = 32
@@ -151,6 +165,148 @@ def scenario_concurrent(binary):
         rc, _, _ = srv.stop(signal.SIGTERM)
         expect(rc == 0, f"concurrent SIGTERM rc {rc}")
         print(f"system: {workers * per_worker} keep-alive requests ok, rss={rss_kb} KiB")
+
+
+def scenario_connection_cap(binary):
+    with Server(binary) as srv:
+        first = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+        first.settimeout(3.0)
+        first.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        got = b""
+        while b"capped\n" not in got:
+            chunk = first.recv(4096)
+            expect(chunk, "first connection closed early")
+            got += chunk
+        second = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+        second.settimeout(0.5)
+        second.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        try:
+            early = second.recv(4096)
+        except (socket.timeout, ConnectionResetError, BrokenPipeError):
+            early = b""
+        expect(early == b"", f"second connection answered while at the cap: {early[:60]!r}")
+        second.close()
+        first.close()
+        time.sleep(0.15)
+        third = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+        third.settimeout(3.0)
+        third.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        got2 = b""
+        while True:
+            try:
+                chunk = third.recv(4096)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            got2 += chunk
+            if b"capped\n" in got2:
+                break
+        third.close()
+        expect(b"200 OK" in got2 and got2.endswith(b"capped\n"), f"third connection after slot release: {got2[:120]!r}")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"capped SIGTERM rc {rc}")
+
+
+def scenario_startup_and_restart(binary):
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    blocker.bind(("127.0.0.1", PORT))
+    blocker.listen(1)
+    try:
+        proc = subprocess.Popen([str(binary)], cwd=BUILD_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            out, err = proc.communicate(timeout=4.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            raise AssertionError("server did not fail when the port was busy")
+        expect(proc.returncode != 0, f"busy port exit code {proc.returncode}")
+        expect(len(out) + len(err) > 0, "busy port failure printed no diagnostic")
+    finally:
+        blocker.close()
+    with Server(binary) as srv:
+        status, _, body = request("GET", "/")
+        expect(status == 200 and b"hello" in body, f"first start {status} {body!r}")
+        os.kill(srv.proc.pid, signal.SIGKILL)
+        srv.proc.wait(timeout=2.0)
+    with Server(binary) as srv2:
+        status, _, body = request("GET", "/")
+        expect(status == 200 and b"hello 1" in body, f"restart after kill {status} {body!r}")
+        rc, _, _ = srv2.stop(signal.SIGTERM)
+        expect(rc == 0, f"restart SIGTERM rc {rc}")
+
+
+def scenario_expect_and_head(binary):
+    with Server(binary) as srv:
+        with socket.create_connection(("127.0.0.1", PORT), timeout=3.0) as sock:
+            sock.sendall(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")
+            sock.settimeout(3.0)
+            interim = sock.recv(4096)
+            expect(b"100 Continue" in interim, f"missing 100 Continue: {interim[:80]!r}")
+            sock.sendall(b"hello")
+            rest = b""
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                rest += chunk
+            expect(b"405 Method Not Allowed" in rest, f"POST / after continue: {rest[:80]!r}")
+        reply = raw_exchange(b"HEAD / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        expect(b"200 OK" in reply, f"HEAD status {reply[:80]!r}")
+        expect(b"Content-Length: 8" in reply, f"HEAD length {reply[:120]!r}")
+        expect(reply.endswith(b"\r\n\r\n"), f"HEAD carried a body: {reply[-20:]!r}")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"expect/head SIGTERM rc {rc}")
+
+
+def scenario_short_soak(binary):
+    with Server(binary) as srv:
+        def rss_kb():
+            try:
+                with open(f"/proc/{srv.proc.pid}/status", "r", encoding="utf-8") as fh:
+                    for line in fh:
+                        if line.startswith("VmRSS:"):
+                            return int(line.split()[1])
+            except OSError:
+                pass
+            return 0
+
+        def worker(stop_at):
+            conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=3.0)
+            count = 0
+            try:
+                while time.time() < stop_at:
+                    conn.request("GET", "/")
+                    resp = conn.getresponse()
+                    resp.read()
+                    if resp.status != 200:
+                        return -1
+                    count += 1
+                return count
+            finally:
+                conn.close()
+
+        warm = worker(time.time() + 0.5)
+        expect(warm > 0, "soak warmup failed")
+        before = rss_kb()
+        stop_at = time.time() + 3.0
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            counts = list(pool.map(lambda _: worker(stop_at), range(8)))
+        expect(all(c > 0 for c in counts), f"soak workers failed: {counts}")
+        after = rss_kb()
+        expect(before == 0 or after == 0 or after - before < 4096, f"RSS grew from {before} to {after} KiB")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"soak SIGTERM rc {rc}")
+        print(f"system: soak requests={sum(counts)} rss_before={before} KiB rss_after={after} KiB")
+
+
+def scenario_sigint(binary):
+    with Server(binary) as srv:
+        status, _, body = request("GET", "/")
+        expect(status == 200 and b"hello 1" in body, f"sigint precheck {status} {body!r}")
+        rc, _, err = srv.stop(signal.SIGINT)
+        expect(rc == 0, f"SIGINT exit code {rc}, stderr={err!r}")
 
 
 def scenario_drain(binary):
@@ -275,6 +431,19 @@ def main():
     print("system: drain ok")
     scenario_concurrent(hello)
     print("system: concurrency ok")
+    scenario_expect_and_head(hello)
+    print("system: expect and head ok")
+    scenario_startup_and_restart(hello)
+    print("system: startup and restart ok")
+    capped = build("example.capped.main", "capped")
+    scenario_connection_cap(capped)
+    print("system: connection cap ok")
+    scenario_body_limits(notes)
+    print("system: body limits ok")
+    scenario_sigint(hello)
+    print("system: sigint ok")
+    scenario_short_soak(hello)
+    print("system: short soak ok")
     return 0
 
 

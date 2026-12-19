@@ -98,5 +98,13 @@ priv fn read_zero(mut c: Ctx<Empty>) {
     c.wrap(try read_zero_inner(mut c))
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Zero {}
+test "body_json rejects JSON null for a struct" {
+    let app = App.new(Empty {})
+    defer App.close(move app)
+    app.post("/json", read_json)
+    let res = app.call(.Post, "/json", "", "null")?
+    assert res.status() == 422
+    assert res.text() == "Unprocessable Content\n"
+}

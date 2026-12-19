@@ -72,3 +72,11 @@ priv fn empty_body(mut c: Ctx<TR>) {
 priv fn empty_json(res: TestResponse) -> u64 fails { BadJson } {
     res.json<u64>()?
 }
+test "TestResponse json rejects trailing data" {
+    let app = App.new(TR {})
+    defer App.close(move app)
+    app.get("/bad", json_bad)
+    let res = app.call(.Get, "/bad")?
+    let failed: Result<u64, BadJson> = try ok_bad_json(res)
+    assert failed is .Err(_)
+}
