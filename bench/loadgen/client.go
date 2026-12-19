@@ -153,7 +153,11 @@ func runOpen(cfg Config, target Target, req []byte, duration time.Duration) *Rec
 		if next.Before(now) {
 			next = now
 		}
-		jobs <- job{scheduled: next}
+		select {
+		case jobs <- job{scheduled: next}:
+		default:
+			rec.Record(next, time.Now(), 0, ErrOverload, 0)
+		}
 		next = next.Add(interval)
 		sleep := time.Until(next)
 		if sleep > 0 {
