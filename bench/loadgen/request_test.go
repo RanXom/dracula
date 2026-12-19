@@ -1,0 +1,83 @@
+package main
+
+import (
+	"bufio"
+	"strings"
+	"testing"
+)
+
+func TestParseTarget(t *testing.T) {
+	for _, tc := range []struct {
+		in, addr, host, path string
+	}{
+		{"http://127.0.0.1:8080/hello", "127.0.0.1:8080", "127.0.0.1:8080", "/hello"},
+		{"http://example.test", "example.test:80", "example.test", "/"},
+		{"http://127.0.0.1:9/a?b=c", "127.0.0.1:9", "127.0.0.1:9", "/a?b=c"},
+	} {
+		got, err := ParseTarget(tc.in)
+		if err != nil {
+			t.Fatalf("ParseTarget(%q): %v", tc.in, err)
+		}
+		if got.Addr != tc.addr || got.Host != tc.host || got.Path != tc.path {
+			t.Fatalf("ParseTarget(%q) = %+v", tc.in, got)
+		}
+	}
+	if _, err := ParseTarget("https://example.test/"); err == nil {
+		t.Fatal("https should be refused")
+	}
+	if _, err := ParseTarget("http:///x"); err == nil {
+		t.Fatal("empty host should be refused")
+	}
+}
+
+func TestBuildRequest(t *testing.T) {
+	raw, err := BuildRequest("POST", "/echo?x=1", "example.test", "hello", []string{"X-Tag: blue"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "POST /echo?x=1 HTTP/1.1\r\nHost: example.test\r\nX-Tag: blue\r\nContent-Length: 5\r\n\r\nhello"
+	if string(raw) != want {
+		t.Fatalf("request:\n%q\nwant\n%q", raw, want)
+	}
+	raw, err = BuildRequest("GET", "/", "h", "", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "Connection: close\r\n") || !strings.HasSuffix(string(raw), "\r\n\r\n") {
+		t.Fatalf("close request %q", raw)
+	}
+	if _, err := BuildRequest("GET", "/", "h", "", []string{"bad\r\nInjected: 1"}, true); err == nil {
+		t.Fatal("header injection should fail")
+	}
+}
+
+func TestReadResponseContentLength(t *testing.T) {
+	r := bufio.NewReader(strings.NewReader("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"))
+	head, err := ReadResponse(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.Status != 200 || head.ContentLength != 5 || !head.Close {
+		t.Fatalf("head = %+v", head)
+	}
+}
+
+func TestReadResponseChunked(t *testing.T) {
+	raw := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\nX-T: v\r\n\r\n"
+	head, err := ReadResponse(bufio.NewReader(strings.NewReader(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.Status != 200 || !head.Chunked {
+		t.Fatalf("head = %+v", head)
+	}
+}
+
+func TestReadResponseRejectsMalformed(t *testing.T) {
+	if _, err := ReadResponse(bufio.NewReader(strings.NewReader("NOPE\r\n\r\n"))); err == nil {
+		t.Fatal("malformed status should fail")
+	}
+	if _, err := ReadResponse(bufio.NewReader(strings.NewReader("HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n"))); err == nil {
+		t.Fatal("bad length should fail")
+	}
+}
