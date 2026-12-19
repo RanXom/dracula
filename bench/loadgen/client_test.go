@@ -130,3 +130,22 @@ func TestRunClosedClassifiesHTTP500(t *testing.T) {
 		t.Fatalf("500 classification: %+v", s)
 	}
 }
+func TestRunClosedReadsChunkedResponses(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		_, _ = w.Write([]byte("hello "))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		_, _ = w.Write([]byte("world"))
+	})
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Concurrency = 2
+	cfg.Timeout = time.Second
+	rec := runClosed(cfg, target, testRequest(t, target), 100*time.Millisecond)
+	s := rec.Summarize()
+	if s.Goodput == 0 || s.Errors != 0 {
+		t.Fatalf("chunked response errors: %+v", s)
+	}
+}
