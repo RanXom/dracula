@@ -118,6 +118,20 @@ def raw_exchange(payload, timeout=3.0):
         return b"".join(chunks)
 
 
+def scenario_body_limits(binary):
+    with Server(binary) as srv:
+        ok_payload = json.dumps({"text": "x" * 200_000}).encode()
+        status, _, body = request("POST", "/notes", {"Content-Type": "application/json"}, ok_payload, timeout=8.0)
+        expect(status == 201, f"200k note status {status} {body[:80]!r}")
+        big_payload = b'{"text":"' + b"x" * (1_048_576) + b'"}'
+        status, _, _ = request("POST", "/notes", {"Content-Type": "application/json"}, big_payload, timeout=8.0)
+        expect(status == 413, f"over-limit status {status}")
+        status, _, _ = request("GET", "/notes")
+        expect(status == 200, f"server unhealthy after limit refusal: {status}")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"body limits SIGTERM rc {rc}")
+
+
 def scenario_concurrent(binary):
     with Server(binary) as srv:
         workers = 32
@@ -375,6 +389,8 @@ def main():
     capped = build("example.capped.main", "capped")
     scenario_connection_cap(capped)
     print("system: connection cap ok")
+    scenario_body_limits(notes)
+    print("system: body limits ok")
     return 0
 
 
