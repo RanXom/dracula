@@ -102,3 +102,18 @@ func TestReadResponseDiscardsLargeBodyAndKeepsFraming(t *testing.T) {
 		t.Fatalf("second = %+v", second)
 	}
 }
+
+func TestReadResponseCloseDelimitedBody(t *testing.T) {
+	raw := "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nbody without length"
+	r := bufio.NewReader(strings.NewReader(raw))
+	head, err := ReadResponse(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.Status != 200 || !head.Close {
+		t.Fatalf("head = %+v", head)
+	}
+	if _, err := r.ReadByte(); err == nil {
+		t.Fatal("close-delimited body was not consumed to EOF")
+	}
+}

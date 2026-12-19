@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -148,8 +149,8 @@ func ReadResponse(r *bufio.Reader) (ResponseHead, error) {
 		if _, err := readN(r, head.ContentLength); err != nil {
 			return ResponseHead{}, err
 		}
-	} else if head.ContentLength < 0 && statusAllowsBody(head.Status) {
-		if _, err := readN(r, 0); err != nil {
+	} else if head.ContentLength < 0 && statusAllowsBody(head.Status) && head.Close {
+		if _, err := io.Copy(io.Discard, r); err != nil {
 			return ResponseHead{}, err
 		}
 	}
