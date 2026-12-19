@@ -1,0 +1,82 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func testServer(t *testing.T, h http.HandlerFunc) (Target, func()) {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	target, err := ParseTarget(srv.URL)
+	if err != nil {
+		srv.Close()
+		t.Fatal(err)
+	}
+	return target, srv.Close
+}
+
+func testRequest(t *testing.T, target Target) []byte {
+	t.Helper()
+	req, err := BuildRequest("GET", target.Path, target.Host, "", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
+func TestRunClosedRecordsGoodput(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("ok"))
+	})
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Concurrency = 3
+	cfg.Timeout = time.Second
+	rec := runClosed(cfg, target, testRequest(t, target), 150*time.Millisecond)
+	s := rec.Summarize()
+	if s.Requests == 0 || s.Goodput == 0 {
+		t.Fatalf("no goodput: %+v", s)
+	}
+	if s.Errors != 0 {
+		t.Fatalf("unexpected errors: %+v", s)
+	}
+}
+
+func TestRunClosedClassifiesDialErrors(t *testing.T) {
+	target, err := ParseTarget("http://127.0.0.1:1/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.Concurrency = 1
+	cfg.Timeout = 50 * time.Millisecond
+	rec := runClosed(cfg, target, testRequest(t, target), 120*time.Millisecond)
+	s := rec.Summarize()
+	if s.Errors == 0 || s.ErrorClasses["dial"] == 0 {
+		t.Fatalf("expected dial errors: %+v", s)
+	}
+}
+
+func TestRunOpenSchedulesAtRate(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+	})
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Mode = ModeOpen
+	cfg.Rate = 200
+	cfg.Concurrency = 4
+	cfg.Timeout = time.Second
+	rec := runOpen(cfg, target, testRequest(t, target), 300*time.Millisecond)
+	s := rec.Summarize()
+	if s.Requests < 30 || s.Requests > 100 {
+		t.Fatalf("open-loop request count out of range: %+v", s)
+	}
+	if s.Goodput != s.Requests || s.Errors != 0 {
+		t.Fatalf("open-loop outcomes: %+v", s)
+	}
+}
