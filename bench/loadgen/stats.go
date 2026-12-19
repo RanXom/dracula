@@ -32,11 +32,12 @@ type Recorder struct {
 	errors     map[ErrorClass]int
 	bytes      int64
 	duration   time.Duration
+	buckets    map[int]TimelineBucket
 }
 
 // NewRecorder returns an empty recorder.
 func NewRecorder() *Recorder {
-	return &Recorder{statuses: map[int]int{}, errors: map[ErrorClass]int{}}
+	return &Recorder{statuses: map[int]int{}, errors: map[ErrorClass]int{}, buckets: map[int]TimelineBucket{}}
 }
 
 // Start marks the beginning of a timed period.
@@ -73,6 +74,22 @@ func (r *Recorder) Record(scheduled time.Time, completed time.Time, status int, 
 		r.errors[ErrHTTP4xx]++
 	}
 	r.bytes += bytes
+	if !r.start.IsZero() {
+		sec := int(completed.Sub(r.start) / time.Second)
+		if sec < 0 {
+			sec = 0
+		}
+		b := r.buckets[sec]
+		b.Second = sec
+		b.Requests++
+		if class == ErrNone && status >= 200 && status < 300 {
+			b.Goodput++
+		}
+		if class != ErrNone || status >= 400 {
+			b.Errors++
+		}
+		r.buckets[sec] = b
+	}
 	r.mu.Unlock()
 }
 
@@ -180,4 +197,24 @@ func (s Summary) Merge(other Summary) Summary {
 		s.ErrorClasses[k] += v
 	}
 	return s
+}
+
+// TimelineBucket is one one-second slice of a run.
+type TimelineBucket struct {
+	Second   int `json:"second"`
+	Requests int `json:"requests"`
+	Goodput  int `json:"goodput"`
+	Errors   int `json:"errors"`
+}
+
+// Timeline returns per-second buckets sorted by second.
+func (r *Recorder) Timeline() []TimelineBucket {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]TimelineBucket, 0, len(r.buckets))
+	for _, b := range r.buckets {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Second < out[j].Second })
+	return out
 }
