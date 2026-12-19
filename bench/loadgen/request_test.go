@@ -81,3 +81,24 @@ func TestReadResponseRejectsMalformed(t *testing.T) {
 		t.Fatal("bad length should fail")
 	}
 }
+
+func TestReadResponseDiscardsLargeBodyAndKeepsFraming(t *testing.T) {
+	body := strings.Repeat("x", 100_000)
+	raw := "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n" + body +
+		"HTTP/1.1 204 No Content\r\n\r\n"
+	r := bufio.NewReaderSize(strings.NewReader(raw), 16*1024)
+	first, err := ReadResponse(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Status != 200 || first.ContentLength != 100000 {
+		t.Fatalf("first = %+v", first)
+	}
+	second, err := ReadResponse(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Status != 204 {
+		t.Fatalf("second = %+v", second)
+	}
+}
