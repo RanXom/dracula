@@ -75,3 +75,27 @@ pub fn bench_router_not_found(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+/// Decodes one query component containing percent escapes and a plus sign.
+pub fn bench_decode_component(mut b: std.perf.Bencher) -> u64 {
+    let raw = b"hello%20world%2Fdracula+bench"
+    let acc: u64 = 0
+    while b.step() {
+        match dracula.decode_component(raw, true) {
+            .Some(text) => acc += text.len(),
+            .None => (),
+        }
+    }
+    acc
+}
+/// Parses a large decimal unsigned integer with overflow checks.
+pub fn bench_parse_u64(mut b: std.perf.Bencher) -> u64 {
+    let text = "1234567890123456"
+    let acc: u64 = 0
+    while b.step() {
+        match dracula.parse_u64_opt(text) {
+            .Some(value) => acc ^= value,
+            .None => (),
+        }
+    }
+    acc
+}
