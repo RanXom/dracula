@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -95,5 +97,48 @@ func TestRunLoadgenJSONOutput(t *testing.T) {
 	}
 	if decoded["requests"].(float64) <= 0 {
 		t.Fatalf("no requests in %v", decoded)
+	}
+}
+
+func TestRunLoadgenWritesTimelineCSV(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	defer srv.Close()
+	dir := t.TempDir()
+	csvPath := filepath.Join(dir, "timeline.csv")
+	cfg := DefaultConfig()
+	cfg.URL = srv.URL
+	cfg.Concurrency = 2
+	cfg.Duration = 120 * time.Millisecond
+	cfg.Warmup = 0
+	cfg.CSVPath = csvPath
+	var out bytes.Buffer
+	if err := runLoadgen(cfg, "", &out); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(csvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), "second,requests,goodput,errors\n") || len(strings.Split(strings.TrimSpace(string(data)), "\n")) < 2 {
+		t.Fatalf("csv:\n%s", data)
+	}
+}
+
+func TestRunLoadgenSamplesServerProcess(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	defer srv.Close()
+	cfg := DefaultConfig()
+	cfg.URL = srv.URL
+	cfg.Concurrency = 1
+	cfg.Duration = 120 * time.Millisecond
+	cfg.Warmup = 0
+	cfg.ServerPID = os.Getpid()
+	cfg.SampleEvery = 20 * time.Millisecond
+	var out bytes.Buffer
+	if err := runLoadgen(cfg, "sample", &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "peak_rss_kb=") || !strings.Contains(out.String(), "last_fds=") {
+		t.Fatalf("report:\n%s", out.String())
 	}
 }
