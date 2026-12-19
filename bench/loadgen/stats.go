@@ -1,0 +1,183 @@
+package main
+
+import (
+	"encoding/json"
+	"math"
+	"sort"
+	"sync"
+	"time"
+)
+
+// ErrorClass groups transport and protocol failures.
+type ErrorClass string
+
+const (
+	ErrNone     ErrorClass = ""
+	ErrDial     ErrorClass = "dial"
+	ErrWrite    ErrorClass = "write"
+	ErrRead     ErrorClass = "read"
+	ErrTimeout  ErrorClass = "timeout"
+	ErrProtocol ErrorClass = "protocol"
+	ErrHTTP4xx  ErrorClass = "http_4xx"
+	ErrHTTP5xx  ErrorClass = "http_5xx"
+)
+
+// Recorder collects latency and outcome samples from one run.
+type Recorder struct {
+	mu         sync.Mutex
+	start      time.Time
+	end        time.Time
+	latencies  []int64
+	statuses   map[int]int
+	errors     map[ErrorClass]int
+	bytes      int64
+	duration   time.Duration
+}
+
+// NewRecorder returns an empty recorder.
+func NewRecorder() *Recorder {
+	return &Recorder{statuses: map[int]int{}, errors: map[ErrorClass]int{}}
+}
+
+// Start marks the beginning of a timed period.
+func (r *Recorder) Start(at time.Time) {
+	r.mu.Lock()
+	r.start = at
+	r.mu.Unlock()
+}
+
+// Stop marks the end of a timed period.
+func (r *Recorder) Stop(at time.Time) {
+	r.mu.Lock()
+	r.end = at
+	r.duration = at.Sub(r.start)
+	r.mu.Unlock()
+}
+
+// Record adds one completed request. Error class ErrNone means the transport worked.
+func (r *Recorder) Record(scheduled time.Time, completed time.Time, status int, class ErrorClass, bytes int64) {
+	lat := completed.Sub(scheduled)
+	if lat < 0 {
+		lat = 0
+	}
+	r.mu.Lock()
+	r.latencies = append(r.latencies, lat.Nanoseconds())
+	if status != 0 {
+		r.statuses[status]++
+	}
+	if class != ErrNone {
+		r.errors[class]++
+	} else if status >= 500 {
+		r.errors[ErrHTTP5xx]++
+	} else if status >= 400 {
+		r.errors[ErrHTTP4xx]++
+	}
+	r.bytes += bytes
+	r.mu.Unlock()
+}
+
+// Summary is a stable, JSON-friendly snapshot of one run.
+type Summary struct {
+	Requests      int              `json:"requests"`
+	Goodput       int              `json:"goodput"`
+	Errors        int              `json:"errors"`
+	ErrorClasses  map[string]int   `json:"error_classes"`
+	StatusCodes   map[int]int      `json:"status_codes"`
+	DurationMs    float64          `json:"duration_ms"`
+	RPS           float64          `json:"rps"`
+	GoodputRPS    float64          `json:"goodput_rps"`
+	Bytes         int64            `json:"bytes"`
+	MeanNs        float64          `json:"mean_ns"`
+	P50Ns         int64            `json:"p50_ns"`
+	P90Ns         int64            `json:"p90_ns"`
+	P99Ns         int64            `json:"p99_ns"`
+	P999Ns        int64            `json:"p999_ns"`
+	MaxNs         int64            `json:"max_ns"`
+}
+
+func percentile(sorted []int64, p float64) int64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	rank := int(math.Ceil(p/100.0*float64(len(sorted)))) - 1
+	if rank < 0 {
+		rank = 0
+	}
+	if rank >= len(sorted) {
+		rank = len(sorted) - 1
+	}
+	return sorted[rank]
+}
+
+// Summarize computes counts, rates and nearest-rank latency percentiles.
+func (r *Recorder) Summarize() Summary {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := len(r.latencies)
+	s := Summary{Requests: n, Bytes: r.bytes}
+	s.ErrorClasses = make(map[string]int, len(r.errors))
+	for k, v := range r.errors {
+		s.ErrorClasses[string(k)] = v
+		s.Errors += v
+	}
+	s.StatusCodes = make(map[int]int, len(r.statuses))
+	for k, v := range r.statuses {
+		s.StatusCodes[k] = v
+		if k >= 200 && k < 300 {
+			s.Goodput += v
+		}
+	}
+	if n == 0 {
+		return s
+	}
+	sorted := make([]int64, n)
+	copy(sorted, r.latencies)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	var sum int64
+	for _, v := range sorted {
+		sum += v
+	}
+	s.MeanNs = float64(sum) / float64(n)
+	s.P50Ns = percentile(sorted, 50)
+	s.P90Ns = percentile(sorted, 90)
+	s.P99Ns = percentile(sorted, 99)
+	s.P999Ns = percentile(sorted, 99.9)
+	s.MaxNs = sorted[n-1]
+	d := r.duration
+	if d <= 0 && !r.start.IsZero() {
+		d = r.end.Sub(r.start)
+	}
+	if d > 0 {
+		sec := d.Seconds()
+		s.DurationMs = float64(d.Microseconds()) / 1000.0
+		s.RPS = float64(n) / sec
+		s.GoodputRPS = float64(s.Goodput) / sec
+	}
+	return s
+}
+
+// JSON renders the summary as indented JSON.
+func (s Summary) JSON() ([]byte, error) {
+	return json.MarshalIndent(s, "", "  ")
+}
+
+// Merge adds another summary into s, useful for repeated runs.
+func (s Summary) Merge(other Summary) Summary {
+	s.Requests += other.Requests
+	s.Goodput += other.Goodput
+	s.Errors += other.Errors
+	s.Bytes += other.Bytes
+	if s.StatusCodes == nil {
+		s.StatusCodes = map[int]int{}
+	}
+	for k, v := range other.StatusCodes {
+		s.StatusCodes[k] += v
+	}
+	if s.ErrorClasses == nil {
+		s.ErrorClasses = map[string]int{}
+	}
+	for k, v := range other.ErrorClasses {
+		s.ErrorClasses[k] += v
+	}
+	return s
+}
