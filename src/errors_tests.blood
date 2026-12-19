@@ -26,11 +26,11 @@ test "route conflicts wrap their http diagnostic" {
 }
 
 test "route conflict messages name the route and reason" {
-    let dup = BuildError.route_conflict(http.RouteConflict.Duplicate { method: http.Method.Get, first: 0, second: 1, path: "/x".clone() })
+    let dup = BuildError.route_conflict(http.RouteConflict.Duplicate { method: http.Method.Get, first: 0, second: 1, path: "/x" })
     assert dup.message() == "duplicate route GET /x"
-    let bad = BuildError.route_conflict(http.RouteConflict.InvalidPattern { index: 0, path: "nope".clone(), reason: "must start with /".clone() })
+    let bad = BuildError.route_conflict(http.RouteConflict.InvalidPattern { index: 0, path: "nope", reason: "must start with /" })
     assert bad.message() == "invalid route pattern 'nope': must start with /"
-    let ambiguous = BuildError.route_conflict(http.RouteConflict.AmbiguousParam { first: 0, second: 1, first_path: "/a/{x}".clone(), second_path: "/a/{y}".clone() })
+    let ambiguous = BuildError.route_conflict(http.RouteConflict.AmbiguousParam { first: 0, second: 1, first_path: "/a/{x}", second_path: "/a/{y}" })
     assert ambiguous.message().contains("/a/{x}")
     let id = BuildError.route_conflict(http.RouteConflict.DuplicateRouteId { id: 7 })
     assert id.message() == "duplicate route id 7"
