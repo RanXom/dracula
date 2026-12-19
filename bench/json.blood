@@ -1,0 +1,20 @@
+/// Small JSON benchmark fixture on 127.0.0.1:8080.
+namespace bench.json
+
+@derive(Copy, std.Json)
+struct Payload {
+    ok: bool,
+    id: u64,
+}
+
+fn small(mut c: dracula.Ctx<()>) {
+    c.json(200, Payload { ok: true, id: 42 })
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        let app = dracula.App.new(())
+        app.get("/json", small)
+        dracula.serve(app)?
+    }
+}

@@ -1,0 +1,15 @@
+/// Parameter route benchmark fixture on 127.0.0.1:8080.
+namespace bench.param
+
+fn user(mut c: dracula.Ctx<()>) {
+    let id = c.param_u64("id") ?? 0
+    c.text(200, "user $id\n")
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        let app = dracula.App.new(())
+        app.get("/users/{id}", user)
+        dracula.serve(app)?
+    }
+}
