@@ -182,7 +182,7 @@ def scenario_connection_cap(binary):
         second.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
         try:
             early = second.recv(4096)
-        except socket.timeout:
+        except (socket.timeout, ConnectionResetError, BrokenPipeError):
             early = b""
         expect(early == b"", f"second connection answered while at the cap: {early[:60]!r}")
         second.close()
@@ -258,6 +258,47 @@ def scenario_expect_and_head(binary):
         expect(reply.endswith(b"\r\n\r\n"), f"HEAD carried a body: {reply[-20:]!r}")
         rc, _, _ = srv.stop(signal.SIGTERM)
         expect(rc == 0, f"expect/head SIGTERM rc {rc}")
+
+
+def scenario_short_soak(binary):
+    with Server(binary) as srv:
+        def rss_kb():
+            try:
+                with open(f"/proc/{srv.proc.pid}/status", "r", encoding="utf-8") as fh:
+                    for line in fh:
+                        if line.startswith("VmRSS:"):
+                            return int(line.split()[1])
+            except OSError:
+                pass
+            return 0
+
+        def worker(stop_at):
+            conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=3.0)
+            count = 0
+            try:
+                while time.time() < stop_at:
+                    conn.request("GET", "/")
+                    resp = conn.getresponse()
+                    resp.read()
+                    if resp.status != 200:
+                        return -1
+                    count += 1
+                return count
+            finally:
+                conn.close()
+
+        warm = worker(time.time() + 0.5)
+        expect(warm > 0, "soak warmup failed")
+        before = rss_kb()
+        stop_at = time.time() + 3.0
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            counts = list(pool.map(lambda _: worker(stop_at), range(8)))
+        expect(all(c > 0 for c in counts), f"soak workers failed: {counts}")
+        after = rss_kb()
+        expect(before == 0 or after == 0 or after - before < 4096, f"RSS grew from {before} to {after} KiB")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"soak SIGTERM rc {rc}")
+        print(f"system: soak requests={sum(counts)} rss_before={before} KiB rss_after={after} KiB")
 
 
 def scenario_sigint(binary):
@@ -401,6 +442,8 @@ def main():
     print("system: body limits ok")
     scenario_sigint(hello)
     print("system: sigint ok")
+    scenario_short_soak(hello)
+    print("system: short soak ok")
     return 0
 
 
