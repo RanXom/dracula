@@ -1,4 +1,5 @@
-/// Per-request context: request readers, response writers, and shared state.
+/// Per-request context: request readers, response writers, and shared state. Response bodies are
+/// owned; request views live only as long as `Ctx`.
 namespace dracula
 
 /// Per-request context handed to middleware and route handlers.
