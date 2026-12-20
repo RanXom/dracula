@@ -165,3 +165,15 @@ func TestReadResponseBodylessStatuses(t *testing.T) {
 		}
 	}
 }
+func TestReadResponseRejectsBadChunks(t *testing.T) {
+	cases := []string{
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nhello\r\n0\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhello\r\n0\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok",
+	}
+	for _, raw := range cases {
+		if _, err := ReadResponse(bufio.NewReader(strings.NewReader(raw))); err == nil {
+			t.Fatalf("malformed chunked body accepted: %q", raw)
+		}
+	}
+}
