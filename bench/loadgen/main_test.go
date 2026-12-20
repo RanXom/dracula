@@ -170,3 +170,13 @@ func TestParseFlagsDefaultsAndBooleans(t *testing.T) {
 		t.Fatalf("defaults = %+v label=%q", cfg, label)
 	}
 }
+
+func TestParseFlagsOpenModeNeedsRate(t *testing.T) {
+	var errBuf bytes.Buffer
+	if _, _, err := parseFlags([]string{"-mode", "open"}, &errBuf); err == nil {
+		t.Fatal("open mode without rate should fail")
+	}
+	if _, _, err := parseFlags([]string{"-mode", "open", "-rate", "100"}, &errBuf); err != nil {
+		t.Fatalf("open mode with rate failed: %v", err)
+	}
+}
