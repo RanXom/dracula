@@ -1,4 +1,5 @@
-/// Smallest Dracula server: one route, shared counter, graceful shutdown.
+/// Smallest Dracula server: one route, shared counter, graceful shutdown. Run with
+/// `blood build example.hello.main -o hello`, then open `http://127.0.0.1:8080/`.
 namespace example.hello
 
 @derive(Copy)
