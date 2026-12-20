@@ -93,3 +93,19 @@ func TestRecorderIgnoresNegativeLatency(t *testing.T) {
 		t.Fatalf("negative latency not clamped: %+v", s)
 	}
 }
+func TestSummaryMergePreservesMapsAndIsRepeatable(t *testing.T) {
+	a := Summary{Requests: 1, Goodput: 1, StatusCodes: map[int]int{200: 1}, ErrorClasses: map[string]int{}}
+	b := Summary{Requests: 2, Goodput: 1, Errors: 1, StatusCodes: map[int]int{200: 1, 503: 1}, ErrorClasses: map[string]int{"http_5xx": 1}}
+	first := a.Merge(b)
+	second := a.Merge(b)
+	if first.Requests != second.Requests || first.StatusCodes[503] != 1 || a.Requests != 1 {
+		t.Fatalf("merge mutated inputs or drifted: first=%+v second=%+v a=%+v", first, second, a)
+	}
+}
+
+func TestPercentileAtBoundaries(t *testing.T) {
+	xs := []int64{1, 2, 3}
+	if percentile(xs, 0) != 1 || percentile(xs, 100) != 3 {
+		t.Fatalf("boundary percentiles wrong")
+	}
+}

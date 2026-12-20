@@ -180,25 +180,28 @@ func (s Summary) JSON() ([]byte, error) {
 	return json.MarshalIndent(s, "", "  ")
 }
 
-// Merge adds another summary into s, useful for repeated runs.
+// Merge returns the sum of s and other without mutating either input's maps.
 func (s Summary) Merge(other Summary) Summary {
-	s.Requests += other.Requests
-	s.Goodput += other.Goodput
-	s.Errors += other.Errors
-	s.Bytes += other.Bytes
-	if s.StatusCodes == nil {
-		s.StatusCodes = map[int]int{}
+	out := s
+	out.Requests += other.Requests
+	out.Goodput += other.Goodput
+	out.Errors += other.Errors
+	out.Bytes += other.Bytes
+	out.StatusCodes = make(map[int]int, len(s.StatusCodes)+len(other.StatusCodes))
+	for k, v := range s.StatusCodes {
+		out.StatusCodes[k] = v
 	}
 	for k, v := range other.StatusCodes {
-		s.StatusCodes[k] += v
+		out.StatusCodes[k] += v
 	}
-	if s.ErrorClasses == nil {
-		s.ErrorClasses = map[string]int{}
+	out.ErrorClasses = make(map[string]int, len(s.ErrorClasses)+len(other.ErrorClasses))
+	for k, v := range s.ErrorClasses {
+		out.ErrorClasses[k] = v
 	}
 	for k, v := range other.ErrorClasses {
-		s.ErrorClasses[k] += v
+		out.ErrorClasses[k] += v
 	}
-	return s
+	return out
 }
 
 // TimelineBucket is one one-second slice of a run.
