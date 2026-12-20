@@ -1,4 +1,4 @@
-/// Plain-text benchmark fixture on 127.0.0.1:8080.
+/// Plain-text benchmark fixture on 127.0.0.1:8080. `GET /plain` returns a fixed short body.
 namespace bench.plain
 
 fn plain(mut c: dracula.Ctx<()>) {
