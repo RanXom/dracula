@@ -1,4 +1,5 @@
-/// Owned test responses and the in-memory `App.call` request seam.
+/// Owned test responses and the in-memory `App.call` request seam. `App.call` builds a real
+/// HTTP/1.1 byte string and parses it through the same dispatch path as serving.
 namespace dracula
 
 priv const CALL_MAX_BODY: u64 = 1_048_576

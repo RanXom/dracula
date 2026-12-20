@@ -1,4 +1,5 @@
-/// Request preparation, router matching, middleware execution, and response finalization.
+/// Request preparation, router matching, middleware execution, and response finalization. This
+/// is the single dispatch path used by sockets and by `App.call`.
 namespace dracula
 
 priv const MAX_APP_PARAMS: u64 = 16
