@@ -92,3 +92,24 @@ test "unsupported methods on a note return 405 with Allow" {
     assert allow.contains("PUT")
     assert allow.contains("DELETE")
 }
+test "ids stay monotonic after deleting a note" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let first = app.call(.Post, "/notes", "", r#"{"text":"one"}"#)?
+    let first_note: Note = try { first.json<Note>()? } catch { dracula.BadJson { .. } => Note { id: 0, text: "" } }
+    assert first_note.id == 1
+    let _ = app.call(.Delete, "/notes/1")?
+    let second = app.call(.Post, "/notes", "", r#"{"text":"two"}"#)?
+    let second_note: Note = try { second.json<Note>()? } catch { dracula.BadJson { .. } => Note { id: 0, text: "" } }
+    assert second_note.id == 2
+}
+test "notes list keeps insertion order" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let _ = app.call(.Post, "/notes", "", r#"{"text":"alpha"}"#)?
+    let _ = app.call(.Post, "/notes", "", r#"{"text":"beta"}"#)?
+    let list = app.call(.Get, "/notes")?
+    let a = list.text().find("alpha") ?? 9999
+    let b = list.text().find("beta") ?? 9999
+    assert a < b
+}
