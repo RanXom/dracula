@@ -180,3 +180,12 @@ func TestParseFlagsOpenModeNeedsRate(t *testing.T) {
 		t.Fatalf("open mode with rate failed: %v", err)
 	}
 }
+func TestRunLoadgenRejectsInvalidHeader(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.URL = "http://127.0.0.1:1/"
+	cfg.Headers = []string{"bad header"}
+	var out bytes.Buffer
+	if err := runLoadgen(cfg, "bad", &out); err == nil {
+		t.Fatal("invalid header should fail")
+	}
+}
