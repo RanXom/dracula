@@ -38,3 +38,8 @@ func TestTimelineBucketsPerSecond(t *testing.T) {
 		t.Fatalf("write csv: %v %q", err, buf.String())
 	}
 }
+func TestEmptyTimelineCSV(t *testing.T) {
+	if got := FormatTimelineCSV(nil); got != "second,requests,goodput,errors\n" {
+		t.Fatalf("empty csv = %q", got)
+	}
+}
