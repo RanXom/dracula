@@ -28,3 +28,17 @@ test "middleware guards unknown routes too" {
     let authed = app.call(.Get, "/not-a-route", "Authorization: Bearer letmein\r\n")?
     assert authed.status() == 404
 }
+test "token comparison is exact and outer whitespace is trimmed" {
+    let app = build_app("letmein")
+    defer dracula.App.close(move app)
+    let wrong_case = app.call(.Get, "/secret", "Authorization: Bearer LETMEIN\r\n")?
+    assert wrong_case.status() == 401
+    let padded = app.call(.Get, "/secret", "Authorization: Bearer letmein \r\n")?
+    assert padded.status() == 200
+}
+test "middleware runs before method matching" {
+    let app = build_app("letmein")
+    defer dracula.App.close(move app)
+    let res = app.call(.Delete, "/secret")?
+    assert res.status() == 401
+}
