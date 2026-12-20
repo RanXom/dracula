@@ -120,3 +120,13 @@ func TestTimelineStartsAtZeroAfterStart(t *testing.T) {
 		t.Fatalf("timeline = %+v", rows)
 	}
 }
+func BenchmarkRecorderRecord(b *testing.B) {
+	r := NewRecorder()
+	start := time.Unix(1, 0)
+	r.Start(start)
+	completed := start.Add(time.Millisecond)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		r.Record(start, completed, 200, ErrNone, 0)
+	}
+}
