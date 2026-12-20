@@ -142,3 +142,21 @@ func TestRunLoadgenSamplesServerProcess(t *testing.T) {
 		t.Fatalf("report:\n%s", out.String())
 	}
 }
+func TestRunLoadgenOpenMode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	defer srv.Close()
+	cfg := DefaultConfig()
+	cfg.URL = srv.URL
+	cfg.Mode = ModeOpen
+	cfg.Rate = 200
+	cfg.Concurrency = 4
+	cfg.Duration = 150 * time.Millisecond
+	cfg.Warmup = 0
+	var out bytes.Buffer
+	if err := runLoadgen(cfg, "open", &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "open: requests=") || !strings.Contains(out.String(), "errors=0") {
+		t.Fatalf("open report:\n%s", out.String())
+	}
+}
