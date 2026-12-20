@@ -41,3 +41,12 @@ class ReportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+class ReportCliTests(unittest.TestCase):
+    def test_main_writes_markdown_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = Path(d) / "x.json"
+            raw.write_text(json.dumps({"label": "x", "requests": 1, "goodput": 1, "p50_ns": 1, "p99_ns": 2, "p999_ns": 3, "max_ns": 4}))
+            out = Path(d) / "out.md"
+            rc = report.main(["--title", "T", "--out", str(out), str(raw)])
+            self.assertEqual(rc, 0)
+            self.assertIn("| x | 1 | 1 |", out.read_text())

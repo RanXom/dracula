@@ -177,3 +177,13 @@ func TestReadResponseRejectsBadChunks(t *testing.T) {
 		}
 	}
 }
+func TestBuildRequestContentLengthUsesByteCount(t *testing.T) {
+	body := "héllo ✓"
+	raw, err := BuildRequest("POST", "/", "h", body, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "Content-Length: 10\r\n") {
+		t.Fatalf("content length wrong: %q", raw)
+	}
+}

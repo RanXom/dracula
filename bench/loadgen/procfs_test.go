@@ -39,3 +39,8 @@ func TestSamplerCollectsAndStops(t *testing.T) {
 		t.Fatal("empty peak should be zero")
 	}
 }
+func TestPeakRSSPicksMaximum(t *testing.T) {
+	if got := PeakRSS([]ProcSample{{RSSKB: 10}, {RSSKB: 30}, {RSSKB: 20}}); got != 30 {
+		t.Fatalf("peak = %d", got)
+	}
+}
