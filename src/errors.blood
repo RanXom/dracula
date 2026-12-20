@@ -1,4 +1,5 @@
-/// Build failures and error-to-status mappings for Dracula.
+/// Build failures and error-to-status mappings for Dracula. Handlers stay fail-free by mapping
+/// `Result<(), E>` values through `Ctx.wrap`.
 namespace dracula
 
 /// Failure raised while validating or compiling an application. `message()` renders a short
