@@ -109,3 +109,14 @@ func TestPercentileAtBoundaries(t *testing.T) {
 		t.Fatalf("boundary percentiles wrong")
 	}
 }
+func TestTimelineStartsAtZeroAfterStart(t *testing.T) {
+	r := NewRecorder()
+	start := time.Unix(500, 0)
+	r.Start(start)
+	r.Record(start, start.Add(0), 200, ErrNone, 0)
+	r.Record(start, start.Add(2050*time.Millisecond), 200, ErrNone, 0)
+	rows := r.Timeline()
+	if len(rows) != 2 || rows[0].Second != 0 || rows[1].Second != 2 {
+		t.Fatalf("timeline = %+v", rows)
+	}
+}
