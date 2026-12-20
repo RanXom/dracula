@@ -117,3 +117,20 @@ func TestReadResponseCloseDelimitedBody(t *testing.T) {
 		t.Fatal("close-delimited body was not consumed to EOF")
 	}
 }
+
+func TestParseTargetIPv6Hosts(t *testing.T) {
+	got, err := ParseTarget("http://[::1]:8080/x?y=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Addr != "[::1]:8080" || got.Host != "[::1]:8080" || got.Path != "/x?y=1" {
+		t.Fatalf("ipv6 with port: %+v", got)
+	}
+	got, err = ParseTarget("http://[::1]/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Addr != "[::1]:80" || got.Path != "/" {
+		t.Fatalf("ipv6 default port: %+v", got)
+	}
+}
