@@ -227,3 +227,17 @@ func TestRunOpenClassifiesTimeouts(t *testing.T) {
 		t.Fatalf("expected open-loop timeouts: %+v", s)
 	}
 }
+func TestRunClosedClassifiesHTTP4xx(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+	})
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Concurrency = 1
+	cfg.Timeout = time.Second
+	rec := runClosed(cfg, target, testRequest(t, target), 100*time.Millisecond)
+	s := rec.Summarize()
+	if s.Goodput != 0 || s.ErrorClasses["http_4xx"] == 0 {
+		t.Fatalf("4xx classification: %+v", s)
+	}
+}
