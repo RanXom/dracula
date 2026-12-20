@@ -23,3 +23,8 @@ class ToolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+def test_compare_cases_cover_three_backends(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import compare
+        labels = [c[0] for c in compare.CASES]
+        self.assertEqual(labels, ["dracula", "raw", "appa"])
