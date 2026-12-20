@@ -100,6 +100,7 @@ func runLoadgen(cfg Config, label string, stdout io.Writer) error {
 	rec := run(cfg.Duration)
 	samples := sampler.Stop()
 	summary := rec.Summarize()
+	summary.Label = label
 	if cfg.JSONOutput {
 		data, err := summary.JSON()
 		if err != nil {
