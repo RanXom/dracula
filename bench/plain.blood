@@ -1,0 +1,14 @@
+/// Plain-text benchmark fixture on 127.0.0.1:8080.
+namespace bench.plain
+
+fn plain(mut c: dracula.Ctx<()>) {
+    c.text(200, "hello\n")
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        let app = dracula.App.new(())
+        app.get("/plain", plain)
+        dracula.serve(app)?
+    }
+}

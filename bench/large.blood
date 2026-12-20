@@ -1,0 +1,27 @@
+/// 4 KiB and 64 KiB response fixtures on 127.0.0.1:8080.
+namespace bench.large
+
+fn body_of(size: u64) -> str {
+    let text: str = std.text.with_capacity(size)
+    for _ in 0..size {
+        text.push("x")
+    }
+    text
+}
+
+fn small4k(mut c: dracula.Ctx<()>) {
+    c.text(200, body_of(4096))
+}
+
+fn large64k(mut c: dracula.Ctx<()>) {
+    c.text(200, body_of(65_536))
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        let app = dracula.App.new(())
+        app.get("/4k", small4k)
+        app.get("/64k", large64k)
+        dracula.serve(app)?
+    }
+}

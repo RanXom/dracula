@@ -1,0 +1,27 @@
+/// Four-layer middleware benchmark fixture on 127.0.0.1:8080.
+namespace bench.mw
+
+fn noop(mut c: dracula.Ctx<()>, move next: dracula.Next<()>) {
+    next.run(mut c)
+}
+
+fn tagged(mut c: dracula.Ctx<()>, move next: dracula.Next<()>) {
+    let _ = c.set_header("X-MW", "1")
+    next.run(mut c)
+}
+
+fn plain(mut c: dracula.Ctx<()>) {
+    c.text(200, "hello\n")
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        let app = dracula.App.new(())
+        app.use(noop)
+        app.use(noop)
+        app.use(tagged)
+        app.use(noop)
+        app.get("/plain", plain)
+        dracula.serve(app)?
+    }
+}
