@@ -187,3 +187,10 @@ func TestBuildRequestContentLengthUsesByteCount(t *testing.T) {
 		t.Fatalf("content length wrong: %q", raw)
 	}
 }
+func TestReadResponseSkipsHeaderLinesWithoutColon(t *testing.T) {
+	raw := "HTTP/1.1 200 OK\r\nBogusLine\r\nContent-Length: 0\r\n\r\n"
+	head, err := ReadResponse(bufio.NewReader(strings.NewReader(raw)))
+	if err != nil || head.Status != 200 {
+		t.Fatalf("head=%+v err=%v", head, err)
+	}
+}
