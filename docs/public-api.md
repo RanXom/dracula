@@ -1,0 +1,276 @@
+# Public API
+
+This document defines the shipped v0.1 surface. Names and signatures match the code at tag `v0.1.0` except for two compiler-driven spellings noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.1.
+
+## Hello server
+
+```blood
+namespace hello
+
+struct State { hits: u64 }
+
+fn home(mut c: dracula.Ctx<State>) {
+    let n = std.sync.Shared.with_mutex(c.state, { mut s => { s.hits += 1; s.hits } })
+    c.text(200, "hello $n\n")
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        let app = dracula.App.new(State { hits: 0 })
+        app.get("/", home)
+        dracula.serve(app)?
+    }
+}
+```
+
+The user adds one dependency (`dracula`) and grants whatever its manifest asks for. The server binds `127.0.0.1:8080` by default and drains on SIGINT or SIGTERM.
+
+## Core types
+
+| Type | Purpose |
+|---|---|
+| `dracula.App<S>` | Route table, middleware list, shared state, compiled router. Consumed by `serve` or `close`. |
+| `dracula.Ctx<S>` | Per-request view: request readers, response writers, shared state handle. |
+| `dracula.Next<S>` | Continuation passed to middleware; `next.run(mut c)` continues the chain. |
+| `dracula.Config` | Server limits and binding options. |
+| `dracula.Method` | Own method enum: `Get`, `Head`, `Post`, `Put`, `Delete`, `Patch`, `Options`, `Trace`, `Query`. `Connect` stays out because `pkg/http` refuses CONNECT with 501 before a handler runs. |
+| `dracula.BuildError` | Route conflict, too many middleware, or other startup validation failure. |
+| `dracula.ToStatus` | Trait mapping an error value to an HTTP status code. |
+| `dracula.BadJson` | Failure type for `Ctx.body_json<T>()` and `TestResponse.json<T>()`; maps to 422. |
+| `dracula.TestResponse` | Owned response returned by `App.call`; status, headers, bytes, text, JSON decode. |
+
+Users do not import `pkg/http` for the common path. The raw response field remains reachable for escape hatches, and that access requires adding `http` directly.
+
+## Building an app
+
+```blood
+let app = dracula.App.new(move state)                         // App<S>
+app.get(pattern, handler)                                      // also post, put, patch, delete, head, options
+app.route(method, pattern, handler)                            // any dracula.Method
+app.use(middleware)                                            // onion middleware, registration order
+app.finish()?                                                  // validate and compile; idempotent before serve
+app.call(method, target, headers = "", body = "")?             // in-memory request, returns TestResponse
+app.close()                                                    // release state without serving
+dracula.serve(app)?                                            // default Config, signals and drain
+dracula.serve_with(app, config)?                               // custom Config
+dracula.serve_on(listener, app, config)?                       // serve a pre-bound listener until scope cancel
+```
+
+Rules:
+
+- `App.new(state)` takes `S: std.Portable` (discardable and portable). `()` works for stateless apps.
+- `app.get("/users/{id}", handler)` uses `pkg/http` router syntax: `{name}` captures one segment, inline affixes like `/{id}.json` work, and `*rest` captures the trailing path. Static segments win over params, params win over wildcards, regardless of registration order.
+- Duplicate or ambiguous route patterns fail in `finish`, `call`, or `serve` with `BuildError`. Registration stays fail-free so building an app reads like configuration.
+- Register routes before the first `call` or `serve` in normal use. Adding a route after compilation clears the compiled router; the next `call`, `finish`, or `serve` compiles again. Tests cover that invalidation.
+- `app.use` accepts at most 16 middleware. Exceeding the cap fails in `finish`/`serve` with `BuildError.TooManyMiddleware`; no allocation or recursion grows without a bound.
+- `dracula.serve` consumes the app, compiles it if needed, opens the listener (`SO_REUSEPORT` when configured), watches SIGINT and SIGTERM, serves with `pkg/http`'s handler shell, drains in-flight work for `drain_ms`, and releases state.
+- `dracula.serve_on` serves a caller-owned listener with `http.serve_handler` and the limits in `config`. It stops when the enclosing task scope is cancelled, which makes real-socket tests deterministic. It needs `std.sys.Net`, `std.sys.Poll`, and `std.sys.Clock`, with no signal service. Pass `Config.default()` when defaults fit.
+
+## Handlers
+
+```blood
+fn handler(mut c: dracula.Ctx<State>) { ... }
+```
+
+- A handler is a plain function pointer `fn(mut Ctx<S>)`. It cannot capture locals, declare `needs`, or name `fails`; that is a Blood rule for stored function pointers.
+- A handler finishes by setting a response through `Ctx` methods. If it returns without setting one, the initial response stays `500 Internal Server Error`, which makes forgotten responses obvious in tests.
+- Multiple handlers in one app share the same state type `S`. Use `()` when there is no state.
+- Handlers run on the reactor thread. Keep them short: parse in memory, update state, build a response. Blocking calls and heavy CPU loops starve every connection on that reactor.
+
+### State
+
+```blood
+let n = std.sync.Shared.with_mutex(c.state, { mut s => { s.hits += 1; s.hits } })
+```
+
+- `c.state` is `view std.sync.Shared<std.sync.Mutex<S>>`.
+- Mutation goes through `std.sync.Shared.with_mutex`. The closure is an argument, so it can capture local variables, and `with_mutex` writes the value back and unlocks on failure.
+- Read-only work still goes through the mutex in v0.1; a per-shard single-threaded read path without a mutex is future work.
+- State setup that needs services happens in `main` before `App.new`, for example loading configuration from a file. Handlers see the pure result.
+- `App.close` and `dracula.serve` release the `Shared` handle exactly once. The compiler enforces use of the linear handle. In tests, write `defer App.close(move app)` right after `App.new` so early `?` returns do not leak state.
+
+### Fallible work
+
+Handlers stay fail-free. Put the fallible part in a helper with `fails { E }`, convert it to a `Result` with `try`, and pass it to `Ctx.wrap`:
+
+```blood
+@derive(Eq, std.Show)
+struct MissingUser { id: u64 }
+
+impl dracula.ToStatus for MissingUser {
+    fn to_status(_e: MissingUser) -> u16 { 404 }
+}
+
+fn load_user(mut c: dracula.Ctx<State>) -> () fails { MissingUser } {
+    let id = c.param_u64("id") ?? 0
+    let found = std.sync.Shared.with_mutex(c.state, { s => s.has(id) })
+    if !found { fail MissingUser { id: id } }
+    c.text(200, "found $id\n")
+}
+
+fn get_user(mut c: dracula.Ctx<State>) {
+    c.wrap(try load_user(mut c))
+}
+```
+
+`Ctx.wrap` accepts `Result<(), E>` where `E: dracula.ToStatus`, and writes a response with the mapped status and the standard reason phrase. Built-in mappings: `std.NotFound` 404, `std.Malformed` 400, `std.Overflow` 400, `dracula.BadJson` 422, `std.json.Bad` 422, `std.sys.IoError` 500. A 500 body stays generic so internal paths never leak.
+
+This shape comes from a compiler limit: a generic function cannot catch an open callback failure row. Passing `try helper(mut c)` as a value works and compiles today.
+
+## Middleware
+
+```blood
+fn require_token(mut c: dracula.Ctx<State>, move next: dracula.Next<State>) {
+    if c.bearer() is .None {
+        c.text(401, "missing bearer token\n")
+    } else {
+        next.run(mut c)
+    }
+}
+
+app.use(require_token)
+```
+
+- Type: `fn(mut Ctx<S>, move Next<S>)`.
+- `next.run(mut c)` runs the rest of the chain and the route handler. Code before the call runs on the way in; code after it runs on the way out.
+- A middleware short-circuits by returning without calling `next.run`. Its response stands.
+- Middleware also wraps `404` and `405` replies; security headers and logging see every outcome.
+- Order is registration order: the first `app.use` is outermost. The chain stores function pointers in a fixed-size table; `Next` copies at most 16 pointers and one index, with no heap allocation.
+- `Next.run` borrows `Next`, so the compiler does not block a second call. Calling it twice runs the rest of the chain twice. Treat it as one-shot; tests and docs state the rule.
+
+## Request readers on `Ctx`
+
+| Method | Result | Notes |
+|---|---|---|
+| `c.method()` | `Method` | Parsed method. |
+| `c.pattern()` | `str` | Matched route template, or `""` for unmatched. |
+| `c.path()` | `str` | Raw path, converted to UTF-8 lossily for logs. Do not use it for access decisions. |
+| `c.now_ms` | `u64` | Monotonic milliseconds captured when dispatch starts. Needs no service. Use `std.perf.now_ns()` for a later timestamp inside middleware. |
+| `c.param(name)` | `Option<str>` | Decoded path parameter by name. Malformed escape or invalid UTF-8 gives `None`. |
+| `c.param_u64(name)` | `Option<u64>` | Decimal digits only; overflow or junk gives `None`. |
+| `c.query(name)` | `Option<str>` | First query pair with that name; `%XX` and `+` decode; malformed pair gives `None`. |
+| `c.query_u64(name)` | `Option<u64>` | Decimal parse of `c.query(name)`. |
+| `c.header(name)` | `Option<str>` | First header, case-insensitive name, trimmed value, valid UTF-8. |
+| `c.bearer()` | `Option<str>` | Token from `Authorization: Bearer ...`. |
+| `c.body_bytes()` | `[u8]` | Borrowed body view, valid while `c` lives. |
+| `c.body_text()` | `Option<str>` | Owned UTF-8 body copy; `None` for binary or invalid UTF-8. |
+| `let v: T = c.body_json()?` | `T fails { BadJson }` | Decodes the body with `std.Json`; empty or invalid input fails. Annotate the value type; an explicit turbofish also needs the hidden state type. |
+
+Parsing details:
+
+- Parameters search the matched route pattern for `{name}` or `*name` and map the name to its slot in `http.Request.params`. The lookup walks a short string and allocates one small result when the caller asks for a value.
+- Query parsing walks `&`-separated pairs on demand. No query map is allocated unless the handler asks for a value.
+- Query and path decoding reject malformed `%` escapes and invalid UTF-8. Decoders never trap on request bytes.
+- `c.header` delegates to `pkg/http`'s bounded, case-insensitive header lookup.
+- `c.now_ms` comes from `std.perf.now_ns() / 1_000_000` captured at request start. It takes no capability or service and costs one clock read per request.
+- `OPTIONS /known-path` returns `405` with `Allow` unless the app registers an explicit `OPTIONS` route for that path. Auto-OPTIONS differs from Express; the docs state it.
+
+## Response writers on `Ctx`
+
+| Method | Effect |
+|---|---|
+| `c.text(status, move body)` | `text/plain; charset=utf-8` |
+| `c.html(status, move body)` | `text/html; charset=utf-8` |
+| `c.json<T: std.Json>(status, value)` | JSON body with `application/json` |
+| `c.bytes(status, content_type, move body)` | Raw `Vec<u8>` body with the given content type |
+| `c.empty(status)` | Empty body; status line only where HTTP allows |
+| `c.no_content()` | `204 No Content` |
+| `c.redirect(location)` | `302 Found` with `Location`, empty body |
+| `c.redirect_permanent(location)` | `308 Permanent Redirect` with `Location`, empty body |
+| `c.set_header(name, value)` | Replaces a header; validates token/value; rejects framing and hop-by-hop names; returns `bool` |
+| `c.add_header(name, value)` | Appends a repeated header; same validation; returns `bool` |
+
+Headers set before or after the body helper survive. `Ctx` stores pending headers in a validated `http.HeaderBuf`; dispatch applies them to the final response before serialization. Invalid headers make `set_header`/`add_header` return `false` and leave the response unchanged.
+
+`Content-Type` precedence: an explicit `c.set_header("Content-Type", value)` wins over the body helper's default, regardless of call order. Pending headers apply after the body helper, so the explicit value replaces `text/plain`, `application/json`, or `text/html`. A test pins both orders. `c.add_header("Content-Type", value)` follows `HeaderBuf.push`: the last valid value wins and the header stays deduplicated.
+
+`HEAD` requests run the normal handler and serialize only the headers. `Content-Length` reflects the body the `GET` response would send, which `pkg/http`'s `write_response` handles when the adapter selects `BodyMode.HeadOnly`.
+
+Raw escape hatch: `c.res` is an `http.Response` for users who depend on `http` directly. `c.state` stays the shared state handle. Streaming responses, SSE, and protocol upgrades stay outside v0.1 because the pure `Handler` path buffers responses.
+
+## Defaults and errors
+
+| Situation | Response |
+|---|---|
+| No route matches | `404 Not Found`, plain text, still runs middleware |
+| Path matches, method does not | `405 Method Not Allowed` with `Allow`, still runs middleware |
+| Handler leaves response untouched | `500 Internal Server Error` |
+| Body over `max_body` | `413` written by `pkg/http` before the handler runs |
+| Header bytes over 8 KiB, or more than 32 headers | `414` for oversized target, otherwise `431`, from `pkg/http` |
+| Malformed request or ambiguous framing | `400` and connection close, from `pkg/http` |
+| Handler calls `wrap` with mapped failure | Status from `ToStatus`, standard reason phrase |
+| Runtime trap in handler | Process exits 101; run under a supervisor |
+
+Custom 404/405 handlers, error-body customization, and JSON problem envelopes are post-v0.1 items. The raw response field covers them today with a helper handler.
+
+## Server configuration
+
+```blood
+let cfg = dracula.Config {
+    addr: dracula.ANY_ADDR,      // default dracula.LOOPBACK
+    port: 8080,
+    max_conns: 10_000,
+    max_body: 1_048_576,
+    idle_ms: 60_000,
+    write_ms: 30_000,
+    drain_ms: 5_000,
+    reuseport: false,
+}
+dracula.serve_with(app, cfg)?
+```
+
+Constants: `dracula.LOOPBACK` (`127.0.0.1` as host-order IPv4 `u32`) and `dracula.ANY_ADDR` (`0.0.0.0`). Defaults match `pkg/http` where one exists. `reuseport` maps to `SO_REUSEPORT` listener configuration. `queue_at_cap` stays out until benchmarks compare close-on-cap with accept pause.
+
+Hard limits from `pkg/http` that stay fixed in v0.1: 8 KiB head, 32 header fields, 4 KiB pooled read buffers, 256 KiB outbound pipeline buffer, 5 s default drain, and 2 s linger. Raising head limits means using `pkg/http` directly.
+
+## In-memory tests
+
+```blood
+test "counter increments" {
+    let app = dracula.App.new(State { hits: 0 })
+    defer App.close(move app)
+    app.get("/", home)
+    let first = app.call(.Get, "/")?
+    assert first.status() == 200
+    assert first.text() == "hello 1\n"
+    let second = app.call(.Get, "/")?
+    assert second.text() == "hello 2\n"
+}
+```
+
+- `App.call` builds a real HTTP/1.1 request byte string, parses it with `pkg/http.next_request` under the default 1 MiB body cap, runs the same dispatch path, and pools the request buffer. Tests for custom `max_body` values run over real sockets with `Config.max_body`.
+- `headers` uses CRLF-separated lines such as `"Authorization: Bearer x\r\n"`; missing trailing CRLF is normalized. `body` adds `Content-Length`.
+- `TestResponse` methods: `status() -> u16`, `text() -> str`, `bytes() -> [u8]`, `header(name) -> Option<str>`, `json<T: std.Json>() -> T fails { BadJson }`.
+- `App.call` never opens a socket. Use it for unit and integration tests. Real-socket tests use `serve_on(listener, app, config)` with an ephemeral listener.
+
+## Escape hatches and limits
+
+### Service-backed handlers (database, files, clock, outbound HTTP)
+
+Blood services are compile-time interfaces. A stored function pointer cannot name `needs`, so a Dracula pure handler cannot call `sql.Db`, `std.sys.Fs`, `std.sys.Clock`, or an HTTP client. This is a language rule that Dracula cannot remove with a wrapper.
+
+Three supported paths cover effectful work:
+
+1. **Setup before serving.** Open files, load config, run migrations, and build pure state in `main` where `needs` and `provide` work. Handlers then use the prepared state.
+2. **`@derive(http.Api)` bridge.** For database-backed endpoints, typed clients, OpenAPI, SSE, or OpenAPI-style contracts, use `pkg/http`'s service/layer model directly. Dracula does not hide this path; the README will show a minimal migration. A future branch explores an effectful bridge that preserves Dracula ergonomics if the language offers a clean seam.
+3. **Contribute a `layer`.** Users can write a `dracula` service layer if a future Dracula release exposes one. v0.1 does not, to keep the contract small.
+
+This boundary is a v0.1 product decision, not an oversight.
+
+### When to use `pkg/http` directly
+
+- HTTP/2, TLS 1.3, SSE, WebSockets, request streaming, response streaming, large upload spooling.
+- Typed `@derive(http.Api)` services, OpenAPI, typed clients.
+- Multi-shard worker pools with `WorkerPool` / `BodyPlan.Worker`, `BoundServer` reload, and server handles.
+- Per-route body limits and custom body plans.
+
+Dracula v0.1 covers the small pure route-table case well. A later release can wrap more of `pkg/http` without breaking the v0.1 API.
+
+## Naming and style
+
+- Package and namespace: `dracula`.
+- Types: UpperCamelCase (`App`, `Ctx`, `Next`, `Config`, `Method`, `BuildError`, `ToStatus`, `BadJson`, `TestResponse`).
+- Functions and methods: snake_case; constructors `Type.new`, `Type.default`.
+- Response builders put the status first and take owned bodies, so moves stay visible: `c.text(201, move body)`.
+- Request readers borrow or copy and return `Option` / `Result`; they never trap on malformed input.
+- No abbreviations beyond `Ctx` (established by the design draft) and `Config`. `Context` and `Response` names are too close to `http.Request`/`http.Response` and add noise in handler signatures.

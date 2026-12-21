@@ -1,7 +1,7 @@
 # Dracula repository guide
 
 Dracula is a small web framework written in Blood (`package.blood` + `.blood` files).
-The plan, research and decision log live outside this repository in `/home/ranxom/dev/Projects/dracula-docs`.
+The plan, research and decision log live outside this repository in `/home/ranxom/dev/Projects/dracula-docs`. Repository-facing documents live in `README.md`, `CHANGELOG.md`, `docs/public-api.md` and `LICENSE`.
 
 ## Language and tools
 
@@ -21,5 +21,5 @@ The plan, research and decision log live outside this repository in `/home/ranxo
 ## Workflow
 
 - TDD: add a failing test, implement, run focused test, then `blood check .` and `blood test .` before committing.
-- Branches are long-lived per feature, merged by PR, never deleted. Commit timestamps follow the approved schedule; use `dracula-docs` tooling for pacing.
-- No prose documentation inside the repo; write it in `dracula-docs` instead. Code comments explain contracts in one or two sentences.
+- Branches are long-lived per feature, merged with `--no-ff`, never deleted. Origin is the self-hosted cgit server (`git@git.shizain.me:dracula.git`), with GitHub kept as a mirror. Commit timestamps follow the approved schedule; use `dracula-docs` tooling for pacing.
+- Long-form design notes stay in `dracula-docs`. Keep repository-facing docs in `README.md`, `CHANGELOG.md` and `docs/public-api.md`; code comments explain contracts in one or two sentences.

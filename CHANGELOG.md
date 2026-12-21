@@ -1,0 +1,74 @@
+# Dracula release notes
+
+## v0.1.0 - 2026-12-21
+
+Tag: `v0.1.0` on `main`.
+Repository: `git@git.shizain.me:dracula.git`.
+Commit count: **190** (4 bootstrap + 12 core + 21 server + 35 ergonomics + 36 hardening + 42 benchmarks + 31 polish + 1 open-loop fix + 7 merges + 1 repository docs commit).
+
+### What ships
+
+Dracula is a small web framework for Blood built over `pkg/http`'s low-level HTTP/1.1 handler shell, router, request wrapper, response writer, deadlines and graceful drain.
+
+Included:
+
+- `dracula.App<S>` with `get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `route`, `use`, `finish`, `call`, `close`.
+- `dracula.Ctx<S>` request readers: `param`, `param_u64`, `query`, `query_u64`, `header`, `bearer`, `body_bytes`, `body_text`, `body_json`, `method`, `pattern`, `path`, `now_ms` and shared `state`.
+- Response writers: `text`, `html`, `json`, `bytes`, `empty`, `no_content`, `redirect`, `redirect_permanent`, `set_header`, `add_header`, `wrap`.
+- Onion middleware `fn(mut Ctx<S>, move Next<S>)`, fixed cap of 16, 404/405 wrapped by middleware.
+- Shared state through `Shared<Mutex<S>>`; `Ctx.wrap(try helper(mut c))` error-to-status mapping with `ToStatus`.
+- Pooled request buffers: 64 buffers max, 8 KiB pooled capacity cap, larger uploads freed.
+- `serve`, `serve_with`, `serve_on` with signal drain, scoped cancellation, loopback default bind, reuseport option, configurable limits.
+- Examples: hello, notes JSON CRUD, bearer auth, single-connection capped server; all covered by in-memory and system tests.
+- `pkg/http` remains the documented path for effectful handlers, typed `@derive(http.Api)`, streaming, SSE, WebSockets, HTTP/2, TLS, worker offload and OpenAPI.
+
+### Verification
+
+Full gate at release (`scripts/release_check.sh` on `main`):
+
+- `blood check .` passed.
+- `blood lint .` clean under the documented allow list (`unwired_export`, `silent_catch`).
+- `scripts/audit.sh` clean.
+- `blood test .` 213 selected tests passed.
+- Seeded hardening pass with 32 seeds passed.
+- Tape fuzz target passed 11k+ generated cases in the check; separate fuzz runs executed 36k+ cases for loadgen parsing without failures.
+- System suite passed: hello, notes CRUD, auth, raw wire limits, 5 s drain deadline, 640-request concurrency smoke, Expect/HEAD, startup failure and restart, connection cap, body limits, SIGINT, short soak (20,962 requests, RSS 2,324 KiB to 2,328 KiB).
+- Go loadgen tests and fuzz seed corpus passed.
+- Python tooling tests passed.
+- Microbenchmark and smoke benchmark runs passed.
+
+### Measured results (this host)
+
+- Closed-loop c=16, 2 s, keep-alive, plaintext: Dracula 91,044 req/s, raw `pkg/http` Handler 108,082 req/s, `pkg/http` App serving 106,370 req/s. Dracula reached about 84% of raw Handler and about 86% of App serving.
+- p50 at c=16: Dracula 0.142 ms, raw 0.115 ms, App 0.142 ms.
+- Open-loop offered rates 20k, 40k, 60k, 75k req/s all achieved with zero errors and zero overload drops (75k achieved 74,989 goodput/s, p99 0.301 ms).
+- Router match: 6.2 ns static, 23.8 ns param, 60.5 ns wildcard, 13.7 ns miss, 9.4 ns last of 20 static routes.
+- Full in-memory plain dispatch: 1.42 us median. Steady-state dispatch performs zero heap allocations across 32 repeated calls once buffers are pooled.
+- Release fixture binary sizes: 763 KiB (raw baseline) to 971 KiB (App baseline); hello example 899 KiB.
+- Short soak: 19,361 to 20,962 keep-alive requests in 3 s, RSS flat within 4 KiB.
+
+Targets missed or partial:
+
+- 90% of raw Handler goodput missed (about 84% to 85% measured across runs).
+- 2 us p50 overhead target missed under load because loopback scheduling and client work add roughly 27 us to p50; in-process dispatch total is 1.42 us.
+- 1,000 idle connection RSS, 10-minute soak, and 120% overload host run were not executed as specified. The unit/system evidence covers smaller equivalents.
+
+### Known limits
+
+- Handlers are pure fn pointers and cannot call host services directly. Effectful work uses setup in `main`, state, or `pkg/http` layers.
+- v0.1 serves cleartext HTTP/1.1 from one reactor thread per process. TLS and HTTP/2 stay outside.
+- Per-route body limits are unavailable on the raw `Handler` path; one global `max_body` applies.
+- Runtime traps exit status 101 and skip drain. Run the server under a supervisor.
+- `Next.run` is one-shot by convention; calling it twice runs the tail twice.
+- `App` is linear; use `defer App.close(move app)` in tests before calls that can fail, or pass it to `serve`.
+- Custom 404/405 handlers, route groups, cookies, static files, SSE and reload wait for later releases.
+
+### Migration and escape hatches
+
+- Use `c.res = http.Response...` when adding the `http` dependency directly.
+- Move to `@derive(http.Api)` when you need typed clients, OpenAPI, service-backed handlers, or streaming.
+- Use `pkg/http`'s `BoundServer`, `Exchange`, `WorkerPool`, `SseHub`, or `H2Socket` for advanced lifecycle and protocol needs.
+
+### Follow-ups
+
+The next high-value items are an effectful handler bridge, worker/multi-process serving, custom error handlers and groups, then the unexecuted long-run measurements (1,000 idle connections, 10-minute soak, 120% overload) on a pinned 1 to 2 vCPU host.
