@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"sync"
 	"net/http/httptest"
@@ -239,5 +240,19 @@ func TestRunClosedClassifiesHTTP4xx(t *testing.T) {
 	s := rec.Summarize()
 	if s.Goodput != 0 || s.ErrorClasses["http_4xx"] == 0 {
 		t.Fatalf("4xx classification: %+v", s)
+	}
+}
+type fakeTimeoutErr struct{}
+
+func (fakeTimeoutErr) Error() string   { return "timeout" }
+func (fakeTimeoutErr) Timeout() bool   { return true }
+func (fakeTimeoutErr) Temporary() bool { return true }
+
+func TestClassifyNetErrTimeout(t *testing.T) {
+	if got := classifyNetErr(fakeTimeoutErr{}); got != ErrTimeout {
+		t.Fatalf("timeout class = %q", got)
+	}
+	if got := classifyNetErr(errors.New("boom")); got != ErrRead {
+		t.Fatalf("generic class = %q", got)
 	}
 }
