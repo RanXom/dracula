@@ -256,3 +256,21 @@ func TestClassifyNetErrTimeout(t *testing.T) {
 		t.Fatalf("generic class = %q", got)
 	}
 }
+
+func TestRunOpenSchedulerCatchesUpToOfferedRate(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Mode = ModeOpen
+	cfg.Rate = 8000
+	cfg.Concurrency = 16
+	cfg.Timeout = time.Second
+	rec := runOpen(cfg, target, testRequest(t, target), 400*time.Millisecond)
+	s := rec.Summarize()
+	if s.Requests < 2600 || s.Requests > 3800 {
+		t.Fatalf("offered rate not scheduled: %+v", s)
+	}
+	if s.Errors != 0 || s.Goodput != s.Requests {
+		t.Fatalf("outcomes: %+v", s)
+	}
+}

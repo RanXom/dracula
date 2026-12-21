@@ -146,9 +146,6 @@ func runOpen(cfg Config, target Target, req []byte, duration time.Duration) *Rec
 		if !now.Before(deadline) {
 			break
 		}
-		if next.Before(now) {
-			next = now
-		}
 		select {
 		case jobs <- job{scheduled: next}:
 		default:
