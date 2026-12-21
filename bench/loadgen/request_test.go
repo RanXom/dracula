@@ -199,3 +199,12 @@ func TestParseTargetRejectsBadPort(t *testing.T) {
 		t.Fatal("bad port should fail")
 	}
 }
+func TestBuildRequestKeepAliveOmitsCloseHeader(t *testing.T) {
+	raw, err := BuildRequest("GET", "/", "h", "", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "Connection: close") {
+		t.Fatalf("keepalive request carried close: %q", raw)
+	}
+}
