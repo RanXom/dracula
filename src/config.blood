@@ -1,4 +1,5 @@
-/// Configuration types and HTTP method conversions for Dracula.
+/// Configuration types and HTTP method conversions for Dracula. `Config` holds only the knobs
+/// Dracula exposes; everything else stays at pkg/http defaults.
 namespace dracula
 
 /// IPv4 loopback address in host byte order (`127.0.0.1`).

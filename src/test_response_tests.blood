@@ -80,3 +80,15 @@ test "TestResponse json rejects trailing data" {
     let failed: Result<u64, BadJson> = try ok_bad_json(res)
     assert failed is .Err(_)
 }
+test "TestResponse bytes is empty for an empty body" {
+    let app = App.new(TR {})
+    defer App.close(move app)
+    app.get("/empty-test", empty_response_body)
+    let res = app.call(.Get, "/empty-test")?
+    assert res.bytes().len == 0
+    assert res.text() == ""
+}
+
+priv fn empty_response_body(mut c: Ctx<TR>) {
+    c.empty(202)
+}

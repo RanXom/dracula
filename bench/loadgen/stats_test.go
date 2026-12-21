@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -128,5 +129,16 @@ func BenchmarkRecorderRecord(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		r.Record(start, completed, 200, ErrNone, 0)
+	}
+}
+func TestSummaryJSONIncludesLabelAndPercentiles(t *testing.T) {
+	s := Summary{Label: "case-a", Requests: 3, P99Ns: 42}
+	data, err := s.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if !strings.Contains(text, "\"label\": \"case-a\"") || !strings.Contains(text, "\"p99_ns\": 42") {
+		t.Fatalf("json = %s", text)
 	}
 }

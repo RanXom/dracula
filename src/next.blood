@@ -1,4 +1,5 @@
-/// Onion middleware continuation for Dracula applications.
+/// Onion middleware continuation for Dracula applications. The table is fixed size so dispatch
+/// never allocates and middleware depth stays bounded.
 namespace dracula
 
 /// Maximum number of middleware functions in one app chain. Exceeding it fails at build time

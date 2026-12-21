@@ -27,3 +27,10 @@ func TestFormatSummaryEmpty(t *testing.T) {
 		t.Fatalf("empty summary:\n%s", out)
 	}
 }
+func TestFormatSummaryOrdersErrorClasses(t *testing.T) {
+	s := Summary{Requests: 1, Errors: 2, ErrorClasses: map[string]int{"timeout": 1, "dial": 1}, StatusCodes: map[int]int{500: 1, 200: 1}}
+	out := FormatSummary("x", s)
+	if !strings.Contains(out, "status: 200=1 500=1") || !strings.Contains(out, "errors: dial=1 timeout=1") {
+		t.Fatalf("ordering:\n%s", out)
+	}
+}
