@@ -1,0 +1,126 @@
+namespace dracula
+
+@derive(std.Json, Eq, Show)
+priv struct EffectProbeBody {
+    text: str,
+}
+
+@derive(http.Api)
+priv service EffectProbe {
+    @http.get(path: "/probe/{id}")
+    fn probe(id: u64) -> str fails { std.NotFound }
+
+    @http.post(path: "/echo", status: 201)
+    @http.body(body)
+    fn echo(body: EffectProbeBody) -> EffectProbeBody
+}
+
+priv layer EffectProbeLive: EffectProbe {
+    fn probe(id: u64) -> str fails { std.NotFound } {
+        if id == 0u64 { fail std.NotFound {} }
+        "probe $id"
+    }
+
+    fn echo(body: EffectProbeBody) -> EffectProbeBody {
+        EffectProbeBody { text: body.text.clone() }
+    }
+}
+
+test "call_effectful serves an http.Api app in memory" {
+    provide { EffectProbeLive, EffectProbe.Http.App } {
+        let found = call_effectful(.Get, "/probe/7")?
+        assert found.status() == 200
+        assert found.text() == "probe 7"
+        let missing = call_effectful(.Get, "/probe/0")?
+        assert missing.status() == 404
+        let made = call_effectful(.Post, "/echo", "Content-Type: application/json\r\n", r#"{"text":"hi"}"#)?
+        assert made.status() == 201
+        let body: EffectProbeBody = made.json<EffectProbeBody>()?
+        assert body.text == "hi"
+        let refused = call_effectful(.Get, "/echo")?
+        assert refused.status() == 405
+    }
+}
+
+test "call_effectful rejects malformed request targets like App.call" {
+    provide { EffectProbeLive, EffectProbe.Http.App } {
+        let bad = call_effectful(.Get, "")?
+        assert bad.status() == 400
+        let spaced = call_effectful(.Get, "/bad target")?
+        assert spaced.status() == 400
+    }
+}
+
+priv layer ConflictEffectApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/same", 0u32)?
+        b.add(.Get, "/same", 1u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        http.Response.status(200)
+    }
+}
+
+test "call_effectful maps route conflicts to BuildError" {
+    provide { ConflictEffectApp } {
+        let message: str = try {
+            let _ = call_effectful(.Get, "/same")?
+            ""
+        } catch {
+            BuildError.RouteConflict { message } => message,
+            BuildError.TooManyMiddleware { max } => "too many middleware $max",
+        }
+        assert message.contains("duplicate route GET /same")
+    }
+}
+
+@timeout(ms: 5000)
+test "serve_effectful_on answers a real socket request and cancels cleanly" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks, EffectProbeLive, EffectProbe.Http.App } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                send_text(fd, "GET /probe/9 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+                let text = recv_to_eof(fd)?
+                assert text.contains("HTTP/1.1 200 OK")
+                assert text.contains("probe 9")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_effectful_on(listener, Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
+
+@timeout(ms: 5000)
+test "serve_effectful reports route conflicts before binding" {
+    provide { ConflictEffectApp, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Signals.Test } {
+        let busy = http.listen(0)?
+        defer std.sys.Net.close_quiet(move busy)
+        let port = std.sys.Net.local_port(busy)?
+        let outcome: str = try {
+            serve_effectful(Config { port })?
+            "served"
+        } catch {
+            BuildError.RouteConflict { message } => message,
+            std.sys.IoError { .. } => "io error",
+            _ => "other error",
+        }
+        assert outcome.contains("duplicate route GET /same")
+    }
+}
