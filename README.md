@@ -1,6 +1,6 @@
 # Dracula
 
-Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.1.0`.
+Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.2.0`.
 
 It gives small services the ergonomics of route tables, handlers, middleware, JSON helpers, shared state and graceful shutdown while keeping the framework surface small and bounded. Parsing, deadlines, body limits, framing and drain stay in `pkg/http`.
 
@@ -14,6 +14,7 @@ It gives small services the ergonomics of route tables, handlers, middleware, JS
 - `serve`, `serve_with` and `serve_on` with SIGINT/SIGTERM drain, scoped cancellation, loopback default bind and configurable limits.
 - Pooled request buffers capped at 64 buffers x 8 KiB; larger uploads are freed instead of retained.
 - Prebuilt router matching and dispatch with zero steady-state heap allocations once buffers are pooled.
+- Effectful bridge for `pkg/http` `http.App` services derived with `@derive(http.Api)` or written as layers: `serve_effectful`, `serve_effectful_on` and `call_effectful` share Dracula `Config`, SIGINT/SIGTERM drain, statistics-friendly `TestResponse` and mock-service tests.
 
 ## Quick start
 
@@ -51,12 +52,37 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 `package.blood` declares the `dracula` package, its capabilities and the `http` dependency. Other examples:
 
 - `examples/notes/notes.blood` - in-memory JSON notes CRUD with validation and 400/404/405/422 outcomes.
+- `examples/notes_effect/notes_effect.blood` - file-backed JSON notes using `@derive(http.Api)`, a `NoteStore` service layer needing `std.sys.Fs`, a mock layer test and a wrapping auth layer.
 - `examples/auth/auth.blood` - bearer-token middleware guarding every route.
 - `examples/capped/capped.blood` - a one-connection cap used by the overload test.
 
+### Effectful handlers
+
+Effectful endpoints keep using `pkg/http`'s service/layer model so handlers can access files, clocks, databases or outbound clients through `needs`. Dracula keeps the pure `App<S>` unchanged and adds a small bridge for serving and testing those `http.App` services:
+
+```blood
+@derive(http.Api)
+service NotesApi {
+    @http.get(path: "/notes/{id}")
+    fn get(id: u64) -> Note fails { std.NotFound }
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host, NoteStoreFile, NotesApiLive, NotesApi.Http.App } {
+        dracula.serve_effectful()?
+    }
+}
+```
+
+- `dracula.serve_effectful(cfg)` binds with Dracula `Config` and drains on SIGINT/SIGTERM; route conflicts surface as `dracula.BuildError` before the listener opens.
+- `dracula.serve_effectful_on(listener, cfg)` serves a caller-owned listener until scope cancellation for tests and embedding.
+- `dracula.call_effectful(method, target, headers, body)` returns `TestResponse` for in-memory tests with mock `provide` layers.
+- Middleware is a wrapping `layer Name: http.App needs { http.App }`; pure `App.use` middleware remains the pure-App path.
+- Responses use `http.Response`, failures use the layer's `fails` row with `impl http.Status`, and `Ctx`/`ToStatus` still belong to pure `App<S>`. See [docs/public-api.md](docs/public-api.md#effectful-handlers-v02).
+
 ## Repository layout
 
-- `src/app/` and `src/request/` - library modules, with sibling tests beside them.
+- `src/app/`, `src/request/` and `src/effectful/` - library modules, with sibling tests beside them.
 - `src/tests/app/` and `src/tests/socket/` - cross-cutting, property and socket test suites.
 - `examples/<name>/` - runnable examples and their tests.
 - `bench/fixtures/` - Blood microbenchmarks and server fixtures; `bench/loadgen/` - Go load generator; `bench/*.py` and `bench/*.sh` - runners and report tools.

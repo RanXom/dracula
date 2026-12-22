@@ -1,5 +1,21 @@
 # Dracula release notes
 
+## v0.2.0 - 2026-12-25
+
+### What changed
+
+- Added `dracula.serve_effectful`, `dracula.serve_effectful_on` and `dracula.call_effectful` over `pkg/http` `http.App` services, preserving Dracula `Config`, SIGINT/SIGTERM drain, `BuildError` route-conflict mapping and `TestResponse`.
+- Added the `examples/notes_effect` file-backed notes API using `@derive(http.Api)`, a `NoteStore` service layer with `needs { std.sys.Fs }`, a mock-store test, a MemFs persistence test and a wrapping auth `http.App` layer.
+- Added route-conflict, malformed-target, real-socket cancellation and system scenarios for the effectful path.
+- Reorganized the repository: `src/app/`, `src/request/`, `src/effectful/`, `src/tests/{app,socket}/`, `examples/<name>/`, `bench/fixtures/`.
+- Kept the pure `App<S>` API and dispatch path unchanged.
+
+### Verification
+
+- `blood check .`, `blood test .` (221 tests), `blood lint .` (0 findings), `scripts/audit.sh`.
+- `scripts/release_check.sh`: seeded hardening, fuzz seeds, Go loadgen tests, Python tooling tests, full system suite including `notes_effect` over real sockets, microbenchmarks and load smoke.
+- `notes_effect` system scenario: empty list, create 201, fetch 200, missing 404, blank 400, bad JSON 422, method 405 with Allow, graceful SIGTERM exit 0.
+
 ## v0.1.0 - 2026-12-21
 
 Tag: `v0.1.0` on `main`.
