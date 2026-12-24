@@ -1,0 +1,28 @@
+namespace dracula
+
+test "build errors carry readable messages" {
+    let too_many = BuildError.TooManyMiddleware { max: 16 }
+    assert too_many.message() == "at most 16 middleware functions are supported"
+    let late = BuildError.LateRoute { pattern: "/x" }
+    assert late.message() == "cannot register route '/x' after serve started"
+    let conflict = BuildError.RouteConflict { message: "duplicate route" }
+    assert conflict.message() == "duplicate route"
+}
+
+test "built-in errors map to expected statuses" {
+    assert status_of(std.NotFound {}) == 404
+    assert status_of(std.Malformed { at: 0 }) == 400
+    assert status_of(std.Overflow {}) == 400
+    assert status_of(BadJson {}) == 422
+}
+
+test "io errors never leak details in their mapped status" {
+    let err = std.sys.io(std.sys.IoKind.Invalid, "/secret/path")
+    assert status_of(err) == 500
+}
+
+test "route conflicts wrap their http diagnostic" {
+    let wrapped = BuildError.route_conflict(http.RouteConflict.DuplicateRouteId { id: 3 })
+    let msg = wrapped.message()
+    assert msg.len() > 0
+}
