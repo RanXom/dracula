@@ -1,0 +1,47 @@
+/// Compiler behaviors Dracula relies on. These guard against regressions when the
+/// toolchain moves.
+namespace dracula
+
+priv fn default_args_probe(a: u64, b: u64 = 2, c: u64 = 3) -> u64 {
+    a + b + c
+}
+
+priv fn maybe_seven() -> u64 fails { std.Malformed } {
+    7
+}
+
+priv fn unit_state_probe() -> u64 {
+    let cell = std.sync.Shared.new_mutex<()>(())
+    std.sync.Shared.with_mutex(cell, { mut _v => () })
+    std.sync.Shared.release_mutex<()>(move cell)
+    1
+}
+
+test "default arguments fill omitted trailing parameters" {
+    assert default_args_probe(1) == 6
+    assert default_args_probe(1, 5) == 9
+    assert default_args_probe(1, 5, 7) == 13
+}
+
+test "question mark propagates failures inside a test body" {
+    let n = maybe_seven()?
+    assert n == 7
+}
+
+test "unit state satisfies the portable shared mutex bound" {
+    assert unit_state_probe() == 1
+}
+
+priv fn fallible_probe(mut n: u64) -> () fails { BadJson } {
+    if n == 0 { fail BadJson {} }
+    n += 1
+}
+
+test "try turns a helper failure into a result value" {
+    let one: u64 = 1
+    let ok: Result<(), BadJson> = try fallible_probe(mut one)
+    assert ok is .Ok(_)
+    let zero: u64 = 0
+    let bad: Result<(), BadJson> = try fallible_probe(mut zero)
+    assert bad is .Err(_)
+}
