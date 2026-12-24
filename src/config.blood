@@ -1,0 +1,92 @@
+/// Configuration types and HTTP method conversions for Dracula.
+namespace dracula
+
+/// IPv4 loopback address in host byte order (`127.0.0.1`).
+pub const LOOPBACK: u32 = 2130706433
+
+/// IPv4 wildcard address in host byte order (`0.0.0.0`).
+pub const ANY_ADDR: u32 = 0
+
+/// Methods Dracula can register for a route.
+///
+/// `CONNECT` stays out because the `pkg/http` shell refuses it with `501` before
+/// a handler runs.
+@derive(Copy, Eq, Show)
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Delete,
+    Patch,
+    Options,
+    Trace,
+    Query,
+}
+
+/// Converts a Dracula method to its `pkg/http` equivalent.
+pub fn Method.to_http(m: Method) -> http.Method {
+    match m {
+        Method.Get => http.Method.Get,
+        Method.Head => http.Method.Head,
+        Method.Post => http.Method.Post,
+        Method.Put => http.Method.Put,
+        Method.Delete => http.Method.Delete,
+        Method.Patch => http.Method.Patch,
+        Method.Options => http.Method.Options,
+        Method.Trace => http.Method.Trace,
+        Method.Query => http.Method.Query,
+    }
+}
+
+/// Converts a `pkg/http` method to a Dracula method, or `None` for `CONNECT`.
+pub fn Method.from_http(m: http.Method) -> Option<Method> {
+    match m {
+        http.Method.Get => .Some(Method.Get),
+        http.Method.Head => .Some(Method.Head),
+        http.Method.Post => .Some(Method.Post),
+        http.Method.Put => .Some(Method.Put),
+        http.Method.Delete => .Some(Method.Delete),
+        http.Method.Patch => .Some(Method.Patch),
+        http.Method.Options => .Some(Method.Options),
+        http.Method.Trace => .Some(Method.Trace),
+        http.Method.Query => .Some(Method.Query),
+        http.Method.Connect => .None,
+    }
+}
+
+/// Wire spelling of a Dracula method.
+pub fn Method.name(m: Method) -> str {
+    match m {
+        Method.Get => "GET",
+        Method.Head => "HEAD",
+        Method.Post => "POST",
+        Method.Put => "PUT",
+        Method.Delete => "DELETE",
+        Method.Patch => "PATCH",
+        Method.Options => "OPTIONS",
+        Method.Trace => "TRACE",
+        Method.Query => "QUERY",
+    }
+}
+
+/// Server limits and bind options.
+///
+/// Defaults match `pkg/http` where a matching knob exists. The default bind is
+/// `127.0.0.1:8080`, which never exposes a development server to a network by accident.
+@derive(Copy, Eq, Show)
+pub struct Config {
+    pub addr: u32 = LOOPBACK,
+    pub port: u16 = 8080,
+    pub max_conns: u64 = 10_000,
+    pub max_body: u64 = 1_048_576,
+    pub idle_ms: u64 = 60_000,
+    pub write_ms: u64 = 30_000,
+    pub drain_ms: u64 = 5_000,
+    pub reuseport: bool = false,
+}
+
+/// Returns the documented v0.1 defaults.
+pub fn Config.default() -> Config {
+    Config {}
+}

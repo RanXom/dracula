@@ -1,0 +1,42 @@
+namespace dracula
+
+test "method conversion round trips every supported method" {
+    let methods: [Method; 9] = [
+        Method.Get,
+        Method.Head,
+        Method.Post,
+        Method.Put,
+        Method.Delete,
+        Method.Patch,
+        Method.Options,
+        Method.Trace,
+        Method.Query,
+    ]
+    for m in methods {
+        let back = Method.from_http(Method.to_http(m))
+        assert back is .Some(v) && v == m
+    }
+}
+
+test "connect is not a dracula method" {
+    assert Method.from_http(http.Method.Connect) is .None
+}
+
+test "method names match the wire spelling" {
+    assert Method.name(Method.Get) == "GET"
+    assert Method.name(Method.Post) == "POST"
+    assert Method.name(Method.Query) == "QUERY"
+}
+
+test "config defaults bind loopback and cap resources" {
+    let cfg = Config.default()
+    assert cfg.addr == LOOPBACK
+    assert cfg.port == 8080
+    assert cfg.max_conns == 10_000
+    assert cfg.max_body == 1_048_576
+    assert cfg.idle_ms == 60_000
+    assert cfg.write_ms == 30_000
+    assert cfg.drain_ms == 5_000
+    assert !cfg.reuseport
+    assert ANY_ADDR == 0
+}

@@ -1,0 +1,14 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/dracula
+*.out
+/tmp/
+/bench/loadgen/loadgen
+__pycache__/
+*.pyc
