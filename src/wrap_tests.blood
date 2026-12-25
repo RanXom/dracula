@@ -1,0 +1,88 @@
+namespace dracula
+
+priv struct W {}
+
+@derive(Eq, Show)
+priv struct Gone { why: str }
+
+impl ToStatus for Gone {
+    fn to_status(_e: Gone) -> u16 { 410 }
+}
+
+priv fn fail_not_found() -> () fails { std.NotFound } {
+    fail std.NotFound {}
+}
+
+priv fn fail_bad_json() -> () fails { BadJson } {
+    fail BadJson {}
+}
+
+priv fn fail_gone(flag: bool) -> () fails { Gone } {
+    if flag { fail Gone { why: "bye" } }
+}
+
+priv fn fail_io() -> () fails { std.sys.IoError } {
+    fail std.sys.io(std.sys.IoKind.Invalid, "/secret/internal/path")
+}
+
+priv fn missing_route(mut c: Ctx<W>) {
+    c.wrap(try fail_not_found())
+}
+
+priv fn bad_body_route(mut c: Ctx<W>) {
+    c.wrap(try fail_bad_json())
+}
+
+priv fn custom_route(mut c: Ctx<W>) {
+    c.wrap(try fail_gone(true))
+}
+
+priv fn ok_route(mut c: Ctx<W>) {
+    c.wrap(try fail_gone(false))
+    c.text(200, "fine\n")
+}
+
+priv fn io_route(mut c: Ctx<W>) {
+    c.wrap(try fail_io())
+}
+
+test "wrap maps built-in errors to status responses" {
+    let app = App.new(W {})
+    defer App.close(move app)
+    app.get("/missing", missing_route)
+    app.get("/bad", bad_body_route)
+    let a = app.call(.Get, "/missing")?
+    assert a.status() == 404
+    assert a.text() == "Not Found\n"
+    let b = app.call(.Get, "/bad")?
+    assert b.status() == 422
+    assert b.text() == "Unprocessable Content\n"
+}
+
+test "wrap uses user ToStatus implementations" {
+    let app = App.new(W {})
+    defer App.close(move app)
+    app.get("/gone", custom_route)
+    let res = app.call(.Get, "/gone")?
+    assert res.status() == 410
+    assert res.text() == "Gone\n"
+}
+
+test "wrap leaves the response untouched on success" {
+    let app = App.new(W {})
+    defer App.close(move app)
+    app.get("/ok", ok_route)
+    let res = app.call(.Get, "/ok")?
+    assert res.status() == 200
+    assert res.text() == "fine\n"
+}
+
+test "io errors map to 500 without leaking paths" {
+    let app = App.new(W {})
+    defer App.close(move app)
+    app.get("/io", io_route)
+    let res = app.call(.Get, "/io")?
+    assert res.status() == 500
+    assert res.text() == "Internal Server Error\n"
+    assert !res.text().contains("secret")
+}

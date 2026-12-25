@@ -1,0 +1,57 @@
+namespace dracula
+
+priv struct TR {}
+
+priv fn binary(mut c: Ctx<TR>) {
+    let body: Vec<u8> = [0u8, 255u8, 65u8]
+    c.bytes(200, "application/octet-stream", move body)
+}
+
+priv fn json_ok(mut c: Ctx<TR>) {
+    c.json(200, 42u64)
+}
+
+priv fn json_bad(mut c: Ctx<TR>) {
+    c.text(200, "not-json")
+}
+
+test "TestResponse status, headers and text cover plain responses" {
+    let app = App.new(TR {})
+    defer App.close(move app)
+    app.get("/", json_ok)
+    let res = app.call(.Get, "/")?
+    assert res.status() == 200
+    assert (res.header("content-type") ?? "") == "application/json"
+    assert res.header("missing") is .None
+    assert res.text() == "42"
+}
+
+test "TestResponse bytes returns exact binary data" {
+    let app = App.new(TR {})
+    defer App.close(move app)
+    app.get("/bin", binary)
+    let res = app.call(.Get, "/bin")?
+    let raw = res.bytes()
+    assert raw.len == 3
+    assert raw[0] == 0u8
+    assert raw[1] == 255u8
+    assert raw[2] == 65u8
+    assert res.text().len() == 5
+}
+
+test "TestResponse json decodes values and fails on non-JSON" {
+    let app = App.new(TR {})
+    defer App.close(move app)
+    app.get("/ok", json_ok)
+    app.get("/bad", json_bad)
+    let ok = app.call(.Get, "/ok")?
+    let value: u64 = try { ok.json<u64>()? } catch { _ => 0 }
+    assert value == 42
+    let bad = app.call(.Get, "/bad")?
+    let failed: Result<u64, BadJson> = try ok_bad_json(bad)
+    assert failed is .Err(_)
+}
+
+priv fn ok_bad_json(res: TestResponse) -> u64 fails { BadJson } {
+    res.json<u64>()?
+}
