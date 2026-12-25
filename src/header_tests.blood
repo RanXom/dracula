@@ -1,0 +1,74 @@
+namespace dracula
+
+priv struct H {}
+
+priv fn show_header(mut c: Ctx<H>) {
+    let a = c.header("X-Test") ?? "-"
+    let b = c.header("x-test") ?? "-"
+    c.text(200, "a=$a b=$b\n")
+}
+
+priv fn show_bearer(mut c: Ctx<H>) {
+    let token = c.bearer() ?? "-"
+    c.text(200, "token=$token\n")
+}
+
+priv fn show_raw_path(mut c: Ctx<H>) {
+    c.text(200, "${c.path()}\n")
+}
+
+test "duplicate headers return the first value and lookup is case-insensitive" {
+    let app = App.new(H {})
+    defer App.close(move app)
+    app.get("/", show_header)
+    let res = app.call(.Get, "/", "X-Test: first\r\nX-Test: second\r\n")?
+    assert res.text() == "a=first b=first\n"
+    let lower = app.call(.Get, "/", "x-test: lower\r\n")?
+    assert lower.text() == "a=lower b=lower\n"
+}
+
+test "header values trim optional whitespace" {
+    let app = App.new(H {})
+    defer App.close(move app)
+    app.get("/", show_header)
+    let res = app.call(.Get, "/", "X-Test:   padded value  \r\n")?
+    assert res.text() == "a=padded value b=padded value\n"
+    let empty = app.call(.Get, "/", "X-Test:\r\n")?
+    assert empty.text() == "a= b=\n"
+}
+
+test "bearer token parsing handles scheme case and spacing" {
+    let app = App.new(H {})
+    defer App.close(move app)
+    app.get("/", show_bearer)
+    let normal = app.call(.Get, "/", "Authorization: Bearer abc123\r\n")?
+    assert normal.text() == "token=abc123\n"
+    let lower = app.call(.Get, "/", "authorization: bearer zzz\r\n")?
+    assert lower.text() == "token=zzz\n"
+    let extra_spaces = app.call(.Get, "/", "Authorization: Bearer    spaced\r\n")?
+    assert extra_spaces.text() == "token=spaced\n"
+    let basic = app.call(.Get, "/", "Authorization: Basic abc\r\n")?
+    assert basic.text() == "token=-\n"
+    let internal_space = app.call(.Get, "/", "Authorization: Bearer a b\r\n")?
+    assert internal_space.text() == "token=-\n"
+    let empty = app.call(.Get, "/", "Authorization: Bearer \r\n")?
+    assert empty.text() == "token=-\n"
+    let absent = app.call(.Get, "/")?
+    assert absent.text() == "token=-\n"
+}
+
+test "path drops the query and keeps raw percent encoding" {
+    let app = App.new(H {})
+    defer App.close(move app)
+    app.get("/files/*rest", show_raw_path)
+    let res = app.call(.Get, "/files/a%20b?download=1")?
+    assert res.text() == "/files/a%20b\n"
+}
+
+test "header lookup is not confused by a value containing a colon" {
+    let app = App.new(H {})
+    defer App.close(move app)
+    app.get("/", show_header)
+    let res = app.call(.Get, "/", "X-Test: a:b:c\r\n")?
+    assert res.text() == "a=a:b:c b=a:b:c\n"
+}
