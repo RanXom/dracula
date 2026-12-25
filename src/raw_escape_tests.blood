@@ -1,0 +1,45 @@
+namespace dracula
+
+priv struct X {}
+
+priv fn raw_reply(mut c: Ctx<X>) {
+    c.res = http.Response.text(418, "teapot")
+    let _ = c.set_header("X-Raw", "1")
+}
+
+priv fn bad_redirect(mut c: Ctx<X>) {
+    c.redirect("/ok\r\nX-Injected: 1")
+}
+
+priv fn bad_permanent(mut c: Ctx<X>) {
+    c.redirect_permanent("http://example.com/ok")
+}
+
+test "raw response assignment keeps pending headers" {
+    let app = App.new(X {})
+    defer App.close(move app)
+    app.get("/raw", raw_reply)
+    let res = app.call(.Get, "/raw")?
+    assert res.status() == 418
+    assert res.text() == "teapot"
+    assert (res.header("X-Raw") ?? "") == "1"
+}
+
+test "redirect refuses header injection in Location" {
+    let app = App.new(X {})
+    defer App.close(move app)
+    app.get("/bad", bad_redirect)
+    let res = app.call(.Get, "/bad")?
+    assert res.status() == 302
+    assert res.header("Location") is .None
+    assert res.header("X-Injected") is .None
+}
+
+test "permanent redirect accepts an absolute URL" {
+    let app = App.new(X {})
+    defer App.close(move app)
+    app.get("/move", bad_permanent)
+    let res = app.call(.Get, "/move")?
+    assert res.status() == 308
+    assert (res.header("Location") ?? "") == "http://example.com/ok"
+}
