@@ -1,0 +1,99 @@
+namespace dracula
+
+priv struct Q {}
+
+priv fn show_params(mut c: Ctx<Q>) {
+    let org = c.param("org") ?? "-"
+    let id = c.param_u64("id") ?? 0
+    let extra = c.param("missing") ?? "-"
+    c.text(200, "org=$org id=$id extra=$extra\n")
+}
+
+priv fn show_wild(mut c: Ctx<Q>) {
+    let rest = c.param("path") ?? "-"
+    c.text(200, "path=$rest\n")
+}
+
+priv fn show_affix(mut c: Ctx<Q>) {
+    let name = c.param("name") ?? "-"
+    c.text(200, "name=$name\n")
+}
+
+priv fn show_query(mut c: Ctx<Q>) {
+    let a = c.query("a") ?? "-"
+    let b = c.query("b") ?? "-"
+    let page = c.query_u64("page") ?? 0
+    let missing = c.query("missing") ?? "-"
+    c.text(200, "a=$a b=$b page=$page missing=$missing\n")
+}
+
+test "named params decode percent escapes" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/orgs/{org}/users/{id}", show_params)
+    let res = app.call(.Get, "/orgs/acme%20inc/users/42")?
+    assert res.text() == "org=acme inc id=42 extra=-\n"
+}
+
+test "param_u64 rejects non-digits and overflow" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/orgs/{org}/users/{id}", show_params)
+    let bad = app.call(.Get, "/orgs/acme/users/4x")?
+    assert bad.text() == "org=acme id=0 extra=-\n"
+    let big = app.call(.Get, "/orgs/acme/users/99999999999999999999999")?
+    assert big.text() == "org=acme id=0 extra=-\n"
+}
+
+test "wildcard params capture the remaining path" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/static/*path", show_wild)
+    let res = app.call(.Get, "/static/css/app.css")?
+    assert res.text() == "path=css/app.css\n"
+    let nested = app.call(.Get, "/static/a%20b/c")?
+    assert nested.text() == "path=a b/c\n"
+}
+
+test "inline affix params decode next to literal suffixes" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/files/{name}.json", show_affix)
+    let res = app.call(.Get, "/files/report%20v2.json")?
+    assert res.text() == "name=report v2\n"
+}
+
+test "query returns the first matching pair and decodes plus and percent" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/search", show_query)
+    let res = app.call(.Get, "/search?a=hello+world&a=second&b=%E2%9C%93&page=7")?
+    assert res.text() == "a=hello world b=✓ page=7 missing=-\n"
+}
+
+test "query handles empty values and missing keys" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/search", show_query)
+    let res = app.call(.Get, "/search?a=&b=2&page=nope")?
+    assert res.text() == "a= b=2 page=0 missing=-\n"
+    let none = app.call(.Get, "/search")?
+    assert none.text() == "a=- b=- page=0 missing=-\n"
+}
+
+test "malformed query escapes are refused by the parser" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/search", show_query)
+    let res = app.call(.Get, "/search?a=%zz")?
+    assert res.status() == 400
+    assert res.text() == "Bad Request\n"
+}
+
+test "encoded query keys match decoded names" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/search", show_query)
+    let res = app.call(.Get, "/search?%61=encoded")?
+    assert res.text() == "a=encoded b=- page=0 missing=-\n"
+}
