@@ -89,3 +89,57 @@ pub fn Ctx.wrap<S: std.Portable, E: ToStatus>(mut c: Ctx<S>, result: Result<(), 
 pub fn Ctx.method<S: std.Portable>(c: Ctx<S>) -> Method {
     Method.from_http(c.req.method()) ?? Method.Get
 }
+
+/// Matched route template, or `""` when no route matched.
+pub fn Ctx.pattern<S: std.Portable>(c: Ctx<S>) -> str {
+    c.req.pattern.clone()
+}
+
+/// Raw request path converted to UTF-8 with replacement characters.
+///
+/// Use it for logs and diagnostics. Access decisions belong in routing and
+/// parameter parsing.
+pub fn Ctx.path<S: std.Portable>(c: Ctx<S>) -> str {
+    let raw: [u8] = c.req.path()
+    std.text.from_utf8_lossy(raw)
+}
+
+/// First request header matching `name`, ASCII case-insensitively.
+pub fn Ctx.header<S: std.Portable>(c: Ctx<S>, name: str) -> Option<str> {
+    c.req.header(name)
+}
+
+/// Token from an `Authorization: Bearer <token>` header, when present and valid.
+pub fn Ctx.bearer<S: std.Portable>(c: Ctx<S>) -> Option<str> {
+    c.req.bearer()
+}
+
+/// Borrows the request body bytes.
+pub fn Ctx.body_bytes<S: std.Portable>(c: Ctx<S>) -> [u8] from { c } {
+    c.req.body_bytes()
+}
+
+/// Owns the request body as UTF-8, or `None` when the bytes are not valid UTF-8.
+pub fn Ctx.body_text<S: std.Portable>(c: Ctx<S>) -> Option<str> {
+    let raw: [u8] = c.req.body_bytes()
+    let text: str = try {
+        std.bytes.to_str(raw)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+/// Decodes the request body as JSON `T`, failing with `BadJson` for invalid
+/// UTF-8 or JSON.
+pub fn Ctx.body_json<S: std.Portable, T: std.Json>(c: Ctx<S>) -> T fails { BadJson } {
+    let text: str = match c.body_text() {
+        .Some(s) => s,
+        .None => fail BadJson {},
+    }
+    try {
+        std.json.decode<T>(text)?
+    } catch {
+        std.json.Bad { .. } => fail BadJson {},
+    }
+}
