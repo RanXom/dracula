@@ -7,6 +7,7 @@ priv fn default_args_probe(a: u64, b: u64 = 2, c: u64 = 3) -> u64 {
 }
 
 priv fn maybe_seven() -> u64 fails { std.Malformed } {
+    let _text: str = std.bytes.to_str(b"7")?
     7
 }
 

@@ -1,5 +1,6 @@
 namespace dracula
 
+@derive(Copy)
 priv struct Timing { middleware_ms: u64, handler_ms: u64 }
 
 priv fn stamp_start(mut c: Ctx<Timing>, move next: Next<Timing>) {

@@ -1,5 +1,6 @@
 namespace dracula
 
+@derive(Copy)
 priv struct C {}
 
 priv fn ok(mut c: Ctx<C>) {

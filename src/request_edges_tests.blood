@@ -1,5 +1,6 @@
 namespace dracula
 
+@derive(Copy)
 priv struct E {}
 
 priv fn multi(mut c: Ctx<E>) {

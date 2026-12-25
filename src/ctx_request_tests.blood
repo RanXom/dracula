@@ -1,5 +1,6 @@
 namespace dracula
 
+@derive(Copy)
 priv struct Empty {}
 
 priv fn echo_headers(mut c: Ctx<Empty>) {
@@ -18,7 +19,7 @@ priv fn echo_body(mut c: Ctx<Empty>) {
     c.text(200, "n=$n body=$body\n")
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Input { n: u64 }
 
 priv fn read_json_inner(mut c: Ctx<Empty>) -> () fails { BadJson } {

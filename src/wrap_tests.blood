@@ -1,5 +1,6 @@
 namespace dracula
 
+@derive(Copy)
 priv struct W {}
 
 @derive(Eq, Show)

@@ -8,6 +8,7 @@ pub const MAX_MIDDLEWARE: u64 = 16
 ///
 /// `Next` copies a fixed table of function pointers plus two counters. It does
 /// not allocate, and its chain depth is bounded by `MAX_MIDDLEWARE`.
+@derive(Copy)
 pub struct Next<S> {
     priv mws: [fn(mut Ctx<S>, move Next<S>); 16],
     priv count: u64,

@@ -1,8 +1,9 @@
 namespace dracula
 
+@derive(Copy)
 priv struct R {}
 
-@derive(std.Json, Eq, Show)
+@derive(Copy, std.Json, Eq, Show)
 priv struct Point { x: u64, y: u64 }
 
 priv fn as_html(mut c: Ctx<R>) {
@@ -80,7 +81,7 @@ test "json response sets status, type and decodes back" {
     let res = app.call(.Get, "/")?
     assert res.status() == 201
     assert (res.header("Content-Type") ?? "") == "application/json"
-    let p: Point = try { res.json<Point>()? } catch { _ => Point { x: 0, y: 0 } }
+    let p: Point = try { res.json<Point>()? } catch { BadJson { .. } => Point { x: 0, y: 0 } }
     assert p == Point { x: 3, y: 4 }
 }
 
