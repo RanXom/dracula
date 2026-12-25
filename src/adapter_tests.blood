@@ -1,0 +1,112 @@
+namespace dracula
+
+@derive(Copy)
+priv struct A {}
+
+priv fn hello_adapter(mut c: Ctx<A>) {
+    c.text(200, "hello")
+}
+
+priv fn parse_wire(raw: str) -> http.WireRequest {
+    let bytes = std.bytes.of_str(raw)
+    let scan: u64 = 0
+    match http.next_request(bytes, mut scan, 1_048_576) {
+        .Whole { req } => req,
+        .Refused { status, at: _ } => {
+            let _ = status
+            http.WireRequest {
+                head: http.RequestHead {
+                    method: http.Method.Get,
+                    target: std.bytes.Span { off: 0, len: 0 },
+                    path_len: 0,
+                    minor: 1,
+                    headers: std.bytes.Span { off: 0, len: 0 },
+                    header_count: 0,
+                    content_length: 0,
+                    chunked: false,
+                    keep_alive: false,
+                },
+                body: std.bytes.Span { off: 0, len: 0 },
+            }
+        },
+        .More => http.WireRequest {
+            head: http.RequestHead {
+                method: http.Method.Get,
+                target: std.bytes.Span { off: 0, len: 0 },
+                path_len: 0,
+                minor: 1,
+                headers: std.bytes.Span { off: 0, len: 0 },
+                header_count: 0,
+                content_length: 0,
+                chunked: false,
+                keep_alive: false,
+            },
+            body: std.bytes.Span { off: 0, len: 0 },
+        },
+    }
+}
+
+priv fn adapter_date() -> [u8; 37] {
+    b"Date: Sat, 26 Dec 2026 16:35:48 GMT\r\n"
+}
+
+priv fn run_adapter(app_request: str, close: bool) -> str {
+    let app = App.new(A {})
+    app.get("/", hello_adapter)
+    let finished: Result<(), BuildError> = try app.finish()
+    let _ = finished
+    let adapter = Adapter { app }
+    defer App.close(move adapter.app)
+    let raw_bytes = std.bytes.of_str(app_request)
+    let req = parse_wire(app_request)
+    let date = adapter_date()
+    let tx = std.bytes.Bytes.with_capacity(256)
+    let ok = adapter.check_head(req.head, raw_bytes, date, mut tx)
+    let _ = ok
+    adapter.handle(req, raw_bytes, date, close, mut tx)
+    std.text.from_utf8_lossy(tx.view_of())
+}
+
+test "adapter serializes a text response with Content-Length" {
+    let out = run_adapter("GET / HTTP/1.1\r\nHost: x\r\n\r\n", false)
+    assert out.contains("HTTP/1.1 200 OK")
+    assert out.contains("Content-Length: 5")
+    assert !out.contains("Connection: close")
+    assert out.contains("hello")
+}
+
+test "adapter emits Connection: close when asked" {
+    let out = run_adapter("GET / HTTP/1.1\r\nHost: x\r\n\r\n", true)
+    assert out.contains("Connection: close")
+}
+
+test "adapter suppresses the body for HEAD while keeping the length" {
+    let out = run_adapter("HEAD / HTTP/1.1\r\nHost: x\r\n\r\n", false)
+    assert out.contains("HTTP/1.1 200 OK")
+    assert out.contains("Content-Length: 5")
+    assert !out.contains("\r\n\r\nhello")
+}
+
+test "adapter serializes 404 and 405 responses" {
+    let app = App.new(A {})
+    app.get("/here", hello_adapter)
+    let _ = try app.finish()
+    let adapter = Adapter { app }
+    defer App.close(move adapter.app)
+    let raw = "GET /missing HTTP/1.1\r\nHost: x\r\n\r\n"
+    let bytes = std.bytes.of_str(raw)
+    let req = parse_wire(raw)
+    let date = adapter_date()
+    let tx = std.bytes.Bytes.with_capacity(256)
+    adapter.handle(req, bytes, date, false, mut tx)
+    let out: str = std.text.from_utf8_lossy(tx.view_of())
+    assert out.contains("HTTP/1.1 404 Not Found")
+    let raw2 = "POST /here HTTP/1.1\r\nHost: x\r\n\r\n"
+    let bytes2 = std.bytes.of_str(raw2)
+    let req2 = parse_wire(raw2)
+    let tx2 = std.bytes.Bytes.with_capacity(256)
+    adapter.handle(req2, bytes2, date, false, mut tx2)
+    let out2: str = std.text.from_utf8_lossy(tx2.view_of())
+    assert out2.contains("HTTP/1.1 405 Method Not Allowed")
+    assert out2.contains("Allow: GET, HEAD")
+}
