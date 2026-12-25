@@ -1,0 +1,94 @@
+namespace dracula
+
+priv struct E {}
+
+priv fn multi(mut c: Ctx<E>) {
+    let a = c.param("a") ?? "-"
+    let b = c.param("b") ?? "-"
+    let none = c.param("c") ?? "-"
+    c.text(200, "$a|$b|$none\n")
+}
+
+priv fn wild(mut c: Ctx<E>) {
+    c.text(200, "[${c.param("rest") ?? "missing"}]\n")
+}
+
+priv fn query_edges(mut c: Ctx<E>) {
+    let flag = c.query("flag") ?? "-"
+    let empty = c.query("empty") ?? "-"
+    let plus = c.query("plus") ?? "-"
+    let encoded_plus = c.query("enc") ?? "-"
+    let num = c.query_u64("num") ?? 999
+    c.text(200, "flag=$flag empty=$empty plus=$plus enc=$encoded_plus num=$num\n")
+}
+
+priv fn body(mut c: Ctx<E>) {
+    c.body_json_route()
+}
+
+priv fn body_json_route(mut c: Ctx<E>) {
+    c.text(200, "unused")
+}
+
+priv fn read_empty_json(mut c: Ctx<E>) {
+    c.wrap(try parse_empty(mut c))
+}
+
+priv fn parse_empty(mut c: Ctx<E>) -> () fails { BadJson } {
+    let value: u64 = c.body_json()?
+    let _ = value
+    c.text(200, "value=$value\n")
+}
+
+test "multiple params map to the right names" {
+    let app = App.new(E {})
+    defer App.close(move app)
+    app.get("/{a}/mid/{b}", multi)
+    let res = app.call(.Get, "/one/mid/two")?
+    assert res.text() == "one|two|-\n"
+}
+
+test "a wildcard captures an empty trailing path" {
+    let app = App.new(E {})
+    defer App.close(move app)
+    app.get("/files/*rest", wild)
+    let res = app.call(.Get, "/files/")?
+    assert res.text() == "[]\n"
+    let nested = app.call(.Get, "/files/a/b")?
+    assert nested.text() == "[a/b]\n"
+}
+
+test "query handles flags, empties, plus and encoded plus" {
+    let app = App.new(E {})
+    defer App.close(move app)
+    app.get("/q", query_edges)
+    let res = app.call(.Get, "/q?flag&empty=&plus=a+b&enc=a%2Bb&num=12")?
+    assert res.text() == "flag= empty= plus=a b enc=a+b num=12\n"
+}
+
+test "query skips empty separators and picks the first value" {
+    let app = App.new(E {})
+    defer App.close(move app)
+    app.get("/q", query_edges)
+    let res = app.call(.Get, "/q?&&empty=1&empty=2&num=007")?
+    assert res.text() == "flag=- empty=1 plus=- enc=- num=7\n"
+}
+
+test "query_u64 rejects negative and overflow values" {
+    let app = App.new(E {})
+    defer App.close(move app)
+    app.get("/q", query_edges)
+    let neg = app.call(.Get, "/q?num=-1")?
+    assert neg.text().contains("num=999")
+    let over = app.call(.Get, "/q?num=18446744073709551616")?
+    assert over.text().contains("num=999")
+}
+
+test "body_json fails with BadJson on an empty body" {
+    let app = App.new(E {})
+    defer App.close(move app)
+    app.post("/json", read_empty_json)
+    let res = app.call(.Post, "/json")?
+    assert res.status() == 422
+    assert res.text() == "Unprocessable Content\n"
+}
