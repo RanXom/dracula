@@ -1,0 +1,122 @@
+/// Application builder, route table, middleware list, and shared state owner.
+namespace dracula
+
+priv struct Route<S> {
+    method: Method,
+    pattern: str,
+    handler: fn(mut Ctx<S>),
+}
+
+/// Application owning routes, middleware, shared state, and a compiled router.
+///
+/// `App<S>` is linear because it owns `Shared<Mutex<S>>`. Consume it with
+/// `serve`, `serve_with`, `serve_on`, or `close`.
+pub struct App<S> {
+    priv routes: Vec<Route<S>>,
+    priv mws: Vec<fn(mut Ctx<S>, move Next<S>)>,
+    priv state: std.sync.Shared<std.sync.Mutex<S>>,
+    priv router: Option<http.Router>,
+    priv pool: Vec<std.bytes.Bytes>,
+    priv build_error: Option<BuildError>,
+}
+
+/// Creates an app with empty route and middleware tables and shared state.
+pub fn App.new<S: std.Portable>(move state: S) -> App<S> {
+    App {
+        routes: [],
+        mws: [],
+        state: std.sync.Shared.new_mutex<S>(move state),
+        router: .None,
+        pool: [],
+        build_error: .None,
+    }
+}
+
+/// Registers one route for an explicit method and pattern.
+///
+/// Registration is fail-free. Duplicate or invalid patterns surface when the
+/// router compiles in `finish`, `call`, or `serve`. Adding a route clears any
+/// compiled router so the next use recompiles.
+pub fn App.route<S: std.Portable>(mut a: App<S>, method: Method, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.routes.push(Route { method, pattern: pattern.clone(), handler })
+    a.router = .None
+}
+
+/// Registers a `GET` route.
+pub fn App.get<S: std.Portable>(mut a: App<S>, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route(Method.Get, pattern, handler)
+}
+
+/// Registers a `POST` route.
+pub fn App.post<S: std.Portable>(mut a: App<S>, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route(Method.Post, pattern, handler)
+}
+
+/// Registers a `PUT` route.
+pub fn App.put<S: std.Portable>(mut a: App<S>, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route(Method.Put, pattern, handler)
+}
+
+/// Registers a `PATCH` route.
+pub fn App.patch<S: std.Portable>(mut a: App<S>, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route(Method.Patch, pattern, handler)
+}
+
+/// Registers a `DELETE` route.
+pub fn App.delete<S: std.Portable>(mut a: App<S>, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route(Method.Delete, pattern, handler)
+}
+
+/// Registers a `HEAD` route.
+pub fn App.head<S: std.Portable>(mut a: App<S>, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route(Method.Head, pattern, handler)
+}
+
+/// Registers an `OPTIONS` route.
+pub fn App.options<S: std.Portable>(mut a: App<S>, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route(Method.Options, pattern, handler)
+}
+
+/// Adds one onion middleware function.
+///
+/// More than `MAX_MIDDLEWARE` registrations record a build failure that
+/// `finish`, `call`, or `serve` reports.
+pub fn App.use<S: std.Portable>(mut a: App<S>, mw: fn(mut Ctx<S>, move Next<S>)) {
+    if a.mws.len() < MAX_MIDDLEWARE {
+        a.mws.push(mw)
+    } else if a.build_error is .None {
+        a.build_error = .Some(BuildError.TooManyMiddleware { max: MAX_MIDDLEWARE })
+    }
+}
+
+/// Validates and compiles routes into the internal router.
+///
+/// Calling `finish` again on an unchanged app reuses the compiled router.
+pub fn App.finish<S: std.Portable>(mut a: App<S>) fails { BuildError } {
+    if a.build_error is .Some(err) {
+        fail err.clone()
+    }
+    if a.router is .Some(_) {
+        return
+    }
+    let builder: http.RouterBuilder = http.RouterBuilder.new()
+    for i in 0..a.routes.len() {
+        let route = a.routes[i]
+        try {
+            builder.add(route.method.to_http(), route.pattern, i.to_u32())?
+        } catch {
+            err => fail BuildError.route_conflict(err),
+        }
+    }
+    let compiled: http.Router = try {
+        builder.compile()?
+    } catch {
+        err => fail BuildError.route_conflict(err),
+    }
+    a.router = .Some(move compiled)
+}
+
+/// Releases shared state and drops the app without serving it.
+pub fn App.close<S: std.Portable>(move a: App<S>) {
+    std.sync.Shared.release_mutex<S>(move a.state)
+}

@@ -1,0 +1,108 @@
+/// Request preparation, router matching, middleware execution, and response finalization.
+namespace dracula
+
+priv const MAX_APP_PARAMS: u64 = 16
+priv const POOL_MAX_BUFFERS: u64 = 64
+priv const POOL_MAX_BYTES: u64 = 8192
+
+priv fn path_offset(head: http.RequestHead) -> u64 {
+    if head.authority.len == 0u32 {
+        head.target.off.to_u64()
+    } else {
+        head.authority.off.to_u64() + head.authority.len.to_u64()
+    }
+}
+
+priv fn prepare_request<S: std.Portable>(mut a: App<S>, wreq: http.WireRequest, rx: [u8]) -> http.Request {
+    let buf: std.bytes.Bytes = a.pool.pop() ?? std.bytes.Bytes.with_capacity(rx.len)
+    buf.clear()
+    buf.push_bytes(rx)
+    let req = http.Request.from_wire(wreq, move buf)
+    let .Some(router) = a.router else { return req }
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0u32, len: 0u32 }; 16]
+    let poff = path_offset(wreq.head)
+    {
+        let path_bytes = http.path_bytes(req.rx.view_of(), req.head)
+        match router.match_bytes(req.head.method, path_bytes, mut spans) {
+            .Found { index, param_count } => {
+                req.route_id = index.to_u32()
+                req.match_status = 200
+                req.param_count = param_count
+                let n = param_count.to_u64()
+                for i in 0..MAX_APP_PARAMS {
+                    if i < n {
+                        let sp = spans[i]
+                        let off: u64 = if sp.len == 0u32 { poff } else { poff + sp.off.to_u64() }
+                        req.params[i] = std.bytes.Span { off: off.to_u32(), len: sp.len }
+                    }
+                }
+                match router.route_pattern(index.to_u32()) {
+                    .Some(pat) => {
+                        if req.pattern.len() > 0 { req.pattern = "" }
+                        req.pattern.push(pat)
+                    },
+                    .None => (),
+                }
+            },
+            .WrongMethod { allow } => {
+                req.match_status = 405
+                req.allow = allow.to_owned()
+            },
+            .NotFound => {
+                req.match_status = 404
+            },
+        }
+    }
+    req
+}
+
+priv fn default_outcome<S: std.Portable>(mut c: Ctx<S>) {
+    let status = c.req.match_status
+    if status == 405 {
+        let allow = c.req.allow.clone()
+        c.res = http.Response.wrong_method(allow)
+    } else {
+        c.res = http.Response.status(404)
+    }
+}
+
+/// Dispatches one parsed request through the app, returning its response.
+///
+/// The request buffer is copied once from `rx` into a pooled `Bytes` and
+/// recycled after the handler returns when its capacity stays at or below
+/// 8 KiB.
+pub fn App.respond<S: std.Portable>(mut a: App<S>, wreq: http.WireRequest, rx: [u8]) -> http.Response {
+    let req = prepare_request(mut a, wreq, rx)
+    let matched = req.match_status == 200
+    let route_id = req.route_id.to_u64()
+    let started_ms = std.perf.now_ns() / 1_000_000
+    let state_view: view std.sync.Shared<std.sync.Mutex<S>> = a.state
+    let handler: fn(mut Ctx<S>) = if matched && route_id < a.routes.len() {
+        a.routes[route_id].handler
+    } else {
+        { mut c: Ctx<S> => default_outcome<S>(mut c) }
+    }
+    let blank: fn(mut Ctx<S>, move Next<S>) = { mut c: Ctx<S>, move n: Next<S> => () }
+    let table: [fn(mut Ctx<S>, move Next<S>); 16] = [blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank]
+    for i in 0..a.mws.len() {
+        table[i] = a.mws[i]
+    }
+    let c = Ctx {
+        req,
+        res: http.Response.status(500),
+        headers: http.HeaderBuf.new(),
+        state: state_view,
+        now_ms: started_ms,
+    }
+    let next: Next<S> = Next { mws: table, count: a.mws.len(), at: 0, handler }
+    next.run(mut c)
+    let base = c.res
+    let pending = c.headers
+    let response = base.with_headers(move pending)
+    let buf = c.req.into_rx()
+    if buf.cap() <= POOL_MAX_BYTES && a.pool.len() < POOL_MAX_BUFFERS {
+        buf.clear()
+        a.pool.push(move buf)
+    }
+    response
+}
