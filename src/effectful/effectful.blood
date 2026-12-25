@@ -1,0 +1,83 @@
+/// Effectful application bridge over `pkg/http`'s `http.App` service. Pure `App<S>` routes keep
+/// using `serve`/`call`; apps derived from `@derive(http.Api)` or hand-written `http.App` layers
+/// use these helpers for signal drain, scoped serving and in-memory calls.
+namespace dracula
+
+priv fn effectful_options(cfg: Config) -> http.ServeOptions {
+    http.ServeOptions {
+        addr: cfg.addr,
+        config: http_config(cfg),
+        max_conns: cfg.max_conns,
+        tick_ms: .None,
+        drain_ms: cfg.drain_ms,
+    }
+}
+
+priv fn effectful_compile() -> () needs { http.App } fails { BuildError } {
+    let _router: http.Router = try {
+        http.compile_app()?
+    } catch {
+        err => fail BuildError.route_conflict(err),
+    }
+}
+
+priv fn effectful_conflict(err: http.RouteConflict) -> BuildError {
+    BuildError.route_conflict(err)
+}
+
+/// Serves the provided effectful `http.App` with Dracula's config and SIGINT/SIGTERM drain.
+///
+/// The caller provides `http.App` plus the host network, poll, clock and signal layers
+/// through `provide`. Binds `cfg.addr:cfg.port` (loopback `127.0.0.1:8080` by default).
+/// Route conflicts surface as `BuildError` before the listener opens. Every failure path and
+/// graceful stop closes the listener, signal watcher and app state.
+pub fn serve_effectful(cfg: Config = Config.default()) -> ()
+    needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals }
+    fails { BuildError, std.sys.IoError } {
+    effectful_compile()?
+    let listener: std.os.Fd = open_listener(cfg)?
+    defer std.sys.Net.close(move listener) ?? ()
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let options = effectful_options(cfg)
+    try {
+        http.serve_on_signals(listener, signals, options, |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
+    } catch {
+        http.RouteConflict.Duplicate { method, first, second, path } => fail effectful_conflict(http.RouteConflict.Duplicate { method, first, second, path }),
+        http.RouteConflict.AmbiguousParam { first, second, first_path, second_path } => fail effectful_conflict(http.RouteConflict.AmbiguousParam { first, second, first_path, second_path }),
+        http.RouteConflict.AmbiguousAffix { first, second, first_path, second_path } => fail effectful_conflict(http.RouteConflict.AmbiguousAffix { first, second, first_path, second_path }),
+        http.RouteConflict.DuplicateRouteId { id } => fail effectful_conflict(http.RouteConflict.DuplicateRouteId { id }),
+        http.RouteConflict.InvalidPattern { index, path, reason } => fail effectful_conflict(http.RouteConflict.InvalidPattern { index, path, reason }),
+        http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit } => fail effectful_conflict(http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit }),
+        err => fail err,
+    }
+}
+
+/// Serves the provided effectful `http.App` on a caller-owned listener until scope cancellation
+/// or graceful drain. The caller keeps ownership of `listener`.
+pub fn serve_effectful_on(listener: std.os.Fd, cfg: Config = Config.default()) -> ()
+    needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { BuildError, std.sys.IoError } {
+    effectful_compile()?
+    let options = effectful_options(cfg)
+    try {
+        http.serve_on(listener, options, |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
+    } catch {
+        http.RouteConflict.Duplicate { method, first, second, path } => fail effectful_conflict(http.RouteConflict.Duplicate { method, first, second, path }),
+        http.RouteConflict.AmbiguousParam { first, second, first_path, second_path } => fail effectful_conflict(http.RouteConflict.AmbiguousParam { first, second, first_path, second_path }),
+        http.RouteConflict.AmbiguousAffix { first, second, first_path, second_path } => fail effectful_conflict(http.RouteConflict.AmbiguousAffix { first, second, first_path, second_path }),
+        http.RouteConflict.DuplicateRouteId { id } => fail effectful_conflict(http.RouteConflict.DuplicateRouteId { id }),
+        http.RouteConflict.InvalidPattern { index, path, reason } => fail effectful_conflict(http.RouteConflict.InvalidPattern { index, path, reason }),
+        http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit } => fail effectful_conflict(http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit }),
+        err => fail err,
+    }
+}
+
+/// Answers one synthetic request against the provided effectful `http.App` in memory without a
+/// socket. Returns Dracula's `TestResponse` shape and maps route conflicts to `BuildError`.
+pub fn call_effectful(method: Method, target: str, headers: str = "", body: str = "") -> TestResponse
+    needs { http.App } fails { BuildError } {
+    effectful_compile()?
+    let response: http.Response = http.call(method.to_http(), target, headers, body)
+    TestResponse { res: response }
+}
