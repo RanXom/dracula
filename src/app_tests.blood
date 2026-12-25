@@ -1,0 +1,60 @@
+namespace dracula
+
+@derive(Copy)
+priv struct Counter { hits: u64 }
+
+priv fn hello(mut c: Ctx<Counter>) {
+    let n = std.sync.Shared.with_mutex(c.state, { mut s => { s.hits += 1; s.hits } })
+    c.text(200, "hello $n\n")
+}
+
+priv fn silent(mut c: Ctx<Counter>) {
+    let _ = c
+}
+
+priv fn who(mut c: Ctx<Counter>) {
+    c.text(200, "method ${c.method().name()}\n")
+}
+
+test "app.call serves a basic route and reuses state" {
+    let app = App.new(Counter { hits: 0 })
+    defer App.close(move app)
+    app.get("/", hello)
+    let first = app.call(.Get, "/")?
+    assert first.status() == 200
+    assert first.text() == "hello 1\n"
+    let second = app.call(.Get, "/")?
+    assert second.text() == "hello 2\n"
+}
+
+test "unmatched paths return 404 and wrong methods return 405 with Allow" {
+    let app = App.new(Counter { hits: 0 })
+    defer App.close(move app)
+    app.get("/hello", hello)
+    app.post("/hello", hello)
+    let missing = app.call(.Get, "/missing")?
+    assert missing.status() == 404
+    assert missing.text() == "Not Found\n"
+    let wrong = app.call(.Delete, "/hello")?
+    assert wrong.status() == 405
+    let allow = wrong.header("Allow") ?? ""
+    assert allow.contains("GET")
+    assert allow.contains("POST")
+    assert wrong.text() == "Method Not Allowed\n"
+}
+
+test "a handler that never sets a response yields 500" {
+    let app = App.new(Counter { hits: 0 })
+    defer App.close(move app)
+    app.get("/silent", silent)
+    let res = app.call(.Get, "/silent")?
+    assert res.status() == 500
+}
+
+test "method accessor reports the request method" {
+    let app = App.new(Counter { hits: 0 })
+    defer App.close(move app)
+    app.put("/who", who)
+    let res = app.call(.Put, "/who")?
+    assert res.text() == "method PUT\n"
+}

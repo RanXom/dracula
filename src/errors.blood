@@ -59,7 +59,7 @@ impl ToStatus for std.sys.IoError {
 /// Failure returned when a request body is not valid JSON for the expected type.
 ///
 /// Maps to `422 Unprocessable Content` through `ToStatus`.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct BadJson {}
 
 impl ToStatus for BadJson {

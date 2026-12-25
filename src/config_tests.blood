@@ -40,3 +40,33 @@ test "config defaults bind loopback and cap resources" {
     assert !cfg.reuseport
     assert ANY_ADDR == 0
 }
+
+test "every method has its exact wire name" {
+    assert Method.name(Method.Get) == "GET"
+    assert Method.name(Method.Head) == "HEAD"
+    assert Method.name(Method.Post) == "POST"
+    assert Method.name(Method.Put) == "PUT"
+    assert Method.name(Method.Delete) == "DELETE"
+    assert Method.name(Method.Patch) == "PATCH"
+    assert Method.name(Method.Options) == "OPTIONS"
+    assert Method.name(Method.Trace) == "TRACE"
+    assert Method.name(Method.Query) == "QUERY"
+}
+
+test "config values are copied by value" {
+    let a = Config.default()
+    let b = Config { port: 9000, reuseport: true, ..a }
+    assert b.port == 9000
+    assert b.reuseport
+    assert b.addr == a.addr
+    assert a.port == 8080
+}
+
+test "parse_u64_opt accepts digits and rejects junk" {
+    assert parse_u64_opt("0") is .Some(v) && v == 0
+    assert parse_u64_opt("18446744073709551615") is .Some(v) && v == std.u64.MAX
+    assert parse_u64_opt("18446744073709551616") is .None
+    assert parse_u64_opt("") is .None
+    assert parse_u64_opt("-1") is .None
+    assert parse_u64_opt("12x") is .None
+}

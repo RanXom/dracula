@@ -1,0 +1,93 @@
+/// Owned test responses and the in-memory `App.call` request seam.
+namespace dracula
+
+priv const CALL_MAX_BODY: u64 = 1_048_576
+
+/// Owned response returned by `App.call`.
+pub struct TestResponse {
+    priv res: http.Response,
+}
+
+/// Returns the response status code.
+pub fn TestResponse.status(r: TestResponse) -> u16 {
+    r.res.status
+}
+
+/// Returns the first header matching `name`, ASCII case-insensitively.
+pub fn TestResponse.header(r: TestResponse, name: str) -> Option<str> {
+    r.res.header(name)
+}
+
+/// Returns the response body decoded as UTF-8 with replacement characters for
+/// invalid sequences. Use `bytes()` for exact data.
+pub fn TestResponse.text(r: TestResponse) -> str {
+    let raw: [u8] = r.res.body.as_bytes()
+    std.text.from_utf8_lossy(raw)
+}
+
+/// Borrows the raw response body bytes.
+pub fn TestResponse.bytes(r: TestResponse) -> [u8] from { r } {
+    r.res.body.as_bytes()
+}
+
+/// Decodes the response body as JSON `T`.
+pub fn TestResponse.json<T: std.Json>(r: TestResponse) -> T fails { BadJson } {
+    let raw: [u8] = r.res.body.as_bytes()
+    let text: str = try {
+        std.bytes.to_str(raw)?
+    } catch {
+        std.Malformed { .. } => fail BadJson {},
+    }
+    try {
+        std.json.decode<T>(text)?
+    } catch {
+        std.json.Bad { .. } => fail BadJson {},
+    }
+}
+
+priv fn synthetic_request(method: Method, target: str, headers: str, body: str) -> Option<str> {
+    if target.len() == 0 || headers.contains("\r\n\r\n") || headers.contains("\n\n")
+        || headers.starts_with("\r\n") || headers.starts_with("\n") {
+        return .None
+    }
+    let raw: str = std.text.with_capacity(128 + target.len() + headers.len() + body.len())
+    raw.push(method.name())
+    raw.push(" ")
+    raw.push(target)
+    raw.push(" HTTP/1.1\r\nHost: localhost\r\n")
+    if headers.len() > 0 {
+        raw.push(headers)
+        if !headers.ends_with("\r\n") {
+            raw.push("\r\n")
+        }
+    }
+    if body.len() > 0 {
+        raw.push("Content-Length: ")
+        raw.push_u64(body.len())
+        raw.push("\r\n")
+    }
+    raw.push("\r\n")
+    raw.push(body)
+    .Some(raw)
+}
+
+/// Answers one synthetic HTTP/1.1 request in memory without opening a socket.
+///
+/// `headers` uses CRLF-separated lines. A missing trailing CRLF is added.
+/// `body` is attached with `Content-Length` when non-empty. The request is
+/// parsed under a 1 MiB body cap, matching the default `Config.max_body`.
+pub fn App.call<S: std.Portable>(mut a: App<S>, method: Method, target: str, headers: str = "", body: str = "") -> TestResponse fails { BuildError } {
+    a.finish()?
+    let raw: str = match synthetic_request(method, target, headers, body) {
+        .Some(value) => value,
+        .None => return TestResponse { res: http.Response.status(400) },
+    }
+    let bytes = std.bytes.of_str(raw)
+    let scan: u64 = 0
+    let response = match http.next_request(bytes, mut scan, CALL_MAX_BODY) {
+        .Whole { req } => a.respond(req, bytes),
+        .Refused { status, at: _ } => http.Response.status(status),
+        .More => http.Response.status(400),
+    }
+    TestResponse { res: response }
+}

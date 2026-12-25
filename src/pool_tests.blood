@@ -1,0 +1,80 @@
+namespace dracula
+
+priv struct PoolState { last_body: str, calls: u64 }
+
+priv fn echo_body_len(mut c: Ctx<PoolState>) {
+    let body = c.body_text() ?? ""
+    std.sync.Shared.with_mutex(c.state, { mut s => { s.last_body = body.clone(); s.calls += 1 } })
+    c.text(200, "len=${body.len()}\n")
+}
+
+test "small requests return their buffer to the pool" {
+    let app = App.new(PoolState { last_body: "", calls: 0 })
+    defer App.close(move app)
+    app.post("/echo", echo_body_len)
+    assert app.pool.len() == 0
+    let _ = app.call(.Post, "/echo", "", "small")?
+    assert app.pool.len() == 1
+    let _ = app.call(.Post, "/echo", "", "another")?
+    assert app.pool.len() == 1
+    let _ = app.call(.Post, "/echo", "", "third")?
+    assert app.pool.len() == 1
+}
+
+test "large requests are not kept in the pool" {
+    let app = App.new(PoolState { last_body: "", calls: 0 })
+    defer App.close(move app)
+    app.post("/echo", echo_body_len)
+    let big = std.text.with_capacity(9000)
+    for _ in 0..9000 {
+        big.push("x")
+    }
+    let res = app.call(.Post, "/echo", "", big)?
+    assert res.text() == "len=9000\n"
+    assert app.pool.len() == 0
+}
+
+test "the pool never exceeds its sixty-four buffer cap" {
+    let app = App.new(PoolState { last_body: "", calls: 0 })
+    defer App.close(move app)
+    app.get("/hi", hit_pool)
+    for _ in 0..POOL_MAX_BUFFERS {
+        app.pool.push(std.bytes.Bytes.with_capacity(64))
+    }
+    assert app.pool.len() == POOL_MAX_BUFFERS
+    let res = app.call(.Get, "/hi")?
+    assert res.status() == 200
+    assert app.pool.len() == POOL_MAX_BUFFERS
+}
+
+priv fn hit_pool(mut c: Ctx<PoolState>) {
+    c.text(200, "ok\n")
+}
+
+test "recycled buffers keep request bodies isolated between calls" {
+    let app = App.new(PoolState { last_body: "", calls: 0 })
+    defer App.close(move app)
+    app.post("/echo", echo_body_len)
+    let a = app.call(.Post, "/echo", "", "first-body")?
+    assert a.text() == "len=10\n"
+    let b = app.call(.Post, "/echo", "", "xy")?
+    assert b.text() == "len=2\n"
+    let c = app.call(.Post, "/echo", "", "a-much-longer-second-body")?
+    assert c.text() == "len=25\n"
+    let last = std.sync.Shared.with_mutex(app.state, { s => s.last_body.clone() })
+    assert last == "a-much-longer-second-body"
+}
+
+test "App.call refuses bodies above its one mebibyte parse cap" {
+    let app = App.new(PoolState { last_body: "", calls: 0 })
+    defer App.close(move app)
+    app.post("/echo", echo_body_len)
+    let big = std.text.with_capacity(1_048_577)
+    for _ in 0..1_048_577 {
+        big.push("x")
+    }
+    let res = app.call(.Post, "/echo", "", big)?
+    assert res.status() == 413
+    let calls = std.sync.Shared.with_mutex(app.state, { s => s.calls })
+    assert calls == 0
+}

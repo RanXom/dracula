@@ -1,0 +1,168 @@
+namespace dracula
+
+@derive(Copy)
+priv struct R {}
+
+@derive(Copy, std.Json, Eq, Show)
+priv struct Point { x: u64, y: u64 }
+
+priv fn as_html(mut c: Ctx<R>) {
+    c.html(200, "<h1>hi</h1>")
+}
+
+priv fn as_json(mut c: Ctx<R>) {
+    c.json(201, Point { x: 3, y: 4 })
+}
+
+priv fn as_csv(mut c: Ctx<R>) {
+    c.bytes(200, "text/csv", std.bytes.of_str("a,b\n"))
+}
+
+priv fn as_binary(mut c: Ctx<R>) {
+    c.bytes(200, "", std.bytes.of_str("raw"))
+}
+
+priv fn accepted(mut c: Ctx<R>) {
+    c.empty(202)
+}
+
+priv fn none(mut c: Ctx<R>) {
+    c.no_content()
+}
+
+priv fn go(mut c: Ctx<R>) {
+    c.redirect("/next")
+}
+
+priv fn go_forever(mut c: Ctx<R>) {
+    c.redirect_permanent("/new")
+}
+
+priv fn with_headers(mut c: Ctx<R>) {
+    let _ = c.set_header("X-First", "1")
+    let _ = c.set_header("X-First", "2")
+    let _ = c.add_header("X-Pair", "a")
+    let _ = c.add_header("X-Pair", "b")
+    c.text(200, "ok")
+}
+
+priv fn content_type_before(mut c: Ctx<R>) {
+    let _ = c.set_header("Content-Type", "text/csv")
+    c.json(200, Point { x: 1, y: 2 })
+}
+
+priv fn content_type_after(mut c: Ctx<R>) {
+    c.json(200, Point { x: 1, y: 2 })
+    let _ = c.set_header("Content-Type", "application/vnd.test+json")
+}
+
+priv fn invalid_headers(mut c: Ctx<R>) {
+    assert !c.set_header("Bad\r\nName", "x")
+    assert !c.set_header("X-Test", "no\nnewline")
+    assert !c.set_header("Content-Length", "99")
+    assert !c.set_header("Connection", "close")
+    c.text(200, "clean")
+}
+
+test "html response sets status, content type and body" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/", as_html)
+    let res = app.call(.Get, "/")?
+    assert res.status() == 200
+    assert (res.header("Content-Type") ?? "") == "text/html; charset=utf-8"
+    assert res.text() == "<h1>hi</h1>"
+}
+
+test "json response sets status, type and decodes back" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/", as_json)
+    let res = app.call(.Get, "/")?
+    assert res.status() == 201
+    assert (res.header("Content-Type") ?? "") == "application/json"
+    let p: Point = try { res.json<Point>()? } catch { BadJson { .. } => Point { x: 0, y: 0 } }
+    assert p == Point { x: 3, y: 4 }
+}
+
+test "bytes responses use the given or default content type" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/csv", as_csv)
+    app.get("/bin", as_binary)
+    let csv = app.call(.Get, "/csv")?
+    assert (csv.header("Content-Type") ?? "") == "text/csv"
+    assert csv.text() == "a,b\n"
+    let bin = app.call(.Get, "/bin")?
+    assert (bin.header("Content-Type") ?? "") == "application/octet-stream"
+    assert bin.text() == "raw"
+}
+
+test "empty and no_content set empty bodies" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/empty", accepted)
+    app.get("/none", none)
+    let e = app.call(.Get, "/empty")?
+    assert e.status() == 202
+    assert e.text() == ""
+    let n = app.call(.Get, "/none")?
+    assert n.status() == 204
+    assert n.text() == ""
+}
+
+test "redirects set Location and empty bodies" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/go", go)
+    app.get("/forever", go_forever)
+    let r = app.call(.Get, "/go")?
+    assert r.status() == 302
+    assert (r.header("Location") ?? "") == "/next"
+    assert r.text() == ""
+    let p = app.call(.Get, "/forever")?
+    assert p.status() == 308
+    assert (p.header("Location") ?? "") == "/new"
+    assert p.text() == ""
+}
+
+test "pending headers apply after body helpers and replace duplicates" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/", with_headers)
+    let res = app.call(.Get, "/")?
+    assert (res.header("X-First") ?? "") == "2"
+    assert (res.header("X-Pair") ?? "") == "a"
+    assert res.text() == "ok"
+}
+
+test "explicit Content-Type wins in both call orders" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/before", content_type_before)
+    app.get("/after", content_type_after)
+    let b = app.call(.Get, "/before")?
+    assert (b.header("Content-Type") ?? "") == "text/csv"
+    let a = app.call(.Get, "/after")?
+    assert (a.header("Content-Type") ?? "") == "application/vnd.test+json"
+}
+
+test "invalid and framing headers are rejected without affecting the response" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/", invalid_headers)
+    let res = app.call(.Get, "/")?
+    assert res.status() == 200
+    assert res.text() == "clean"
+    assert res.header("Bad") is .None
+    assert res.header("Connection") is .None
+    assert res.header("Content-Length") is .None
+}
+
+test "TestResponse header lookup is case insensitive" {
+    let app = App.new(R {})
+    defer App.close(move app)
+    app.get("/", with_headers)
+    let res = app.call(.Get, "/")?
+    assert (res.header("x-first") ?? "") == "2"
+}
