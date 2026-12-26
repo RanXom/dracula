@@ -169,10 +169,29 @@ def scenario_concurrent(binary):
 
 def scenario_connection_cap(binary):
     with Server(binary) as srv:
-        first = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
-        first.settimeout(3.0)
-        first.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        # The readiness probe opens and closes one TCP connection. With max_conns=1 a
+        # lingering probe FIN can race the first real connection, so retry briefly.
+        first = None
         got = b""
+        deadline = time.time() + 3.0
+        while first is None and time.time() < deadline:
+            sock = None
+            try:
+                sock = socket.create_connection(("127.0.0.1", PORT), timeout=1.0)
+                sock.settimeout(1.0)
+                sock.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+                chunk = sock.recv(4096)
+                if chunk:
+                    sock.settimeout(3.0)
+                    first = sock
+                    got = chunk
+                    break
+                sock.close()
+            except OSError:
+                if sock is not None:
+                    sock.close()
+            time.sleep(0.05)
+        expect(first is not None, "first connection was reset after readiness probe")
         while b"capped\n" not in got:
             chunk = first.recv(4096)
             expect(chunk, "first connection closed early")
