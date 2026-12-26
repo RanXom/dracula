@@ -1,0 +1,19 @@
+/// Smallest Dracula server: one route, shared counter, graceful shutdown.
+namespace example.hello
+
+struct State {
+    hits: u64,
+}
+
+fn home(mut c: dracula.Ctx<State>) {
+    let n = std.sync.Shared.with_mutex(c.state, { mut s => { s.hits += 1; s.hits } })
+    c.text(200, "hello $n\n")
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        let app = dracula.App.new(State { hits: 0 })
+        app.get("/", home)
+        dracula.serve(app)?
+    }
+}
