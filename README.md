@@ -1,6 +1,6 @@
 # Dracula
 
-Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.2.0`.
+Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.3.0`.
 
 It gives small services the ergonomics of route tables, handlers, middleware, JSON helpers, shared state and graceful shutdown while keeping the framework surface small and bounded. Parsing, deadlines, body limits, framing and drain stay in `pkg/http`.
 
@@ -8,9 +8,10 @@ It gives small services the ergonomics of route tables, handlers, middleware, JS
 
 - `dracula.App<S>` with `get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `route`, `use`, `finish`, `call` and `close`.
 - Linear `App<S>` owning one `Shared<Mutex<S>>`, so state sharing is explicit and shutdown releases it once.
-- Onion middleware `fn(mut Ctx<S>, move Next<S>)` with a fixed cap of 16 and no per-request allocation.
+- Onion middleware `fn(mut Ctx<S>, move Next<S>)`: 16 global, 8 group-scoped and 8 route-scoped slots, composed into a bounded 32-slot chain with no per-request allocation.
 - Ctx request readers for params, query strings, headers, bearer tokens, bodies and JSON, plus response writers for text, HTML, JSON, bytes, empty, redirects and validated headers.
 - `Ctx.wrap` maps `Result<(), E>` failures to HTTP statuses through `dracula.ToStatus`.
+- Route groups with prefixes and scoped middleware, custom 404/405/500 handlers on app or group, and named routes with `App.url(name, params)` reverse lookup.
 - `serve`, `serve_with` and `serve_on` with SIGINT/SIGTERM drain, scoped cancellation, loopback default bind and configurable limits.
 - Pooled request buffers capped at 64 buffers x 8 KiB; larger uploads are freed instead of retained.
 - Prebuilt router matching and dispatch with zero steady-state heap allocations once buffers are pooled.
@@ -51,10 +52,28 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 
 `package.blood` declares the `dracula` package, its capabilities and the `http` dependency. Other examples:
 
-- `examples/notes/notes.blood` - in-memory JSON notes CRUD with validation and 400/404/405/422 outcomes.
+- `examples/notes/notes.blood` - in-memory JSON notes CRUD in one `/notes` group with named routes and validation plus 400/404/405/422 outcomes.
 - `examples/notes_effect/notes_effect.blood` - file-backed JSON notes using `@derive(http.Api)`, a `NoteStore` service layer needing `std.sys.Fs`, a mock layer test and a wrapping auth layer.
-- `examples/auth/auth.blood` - bearer-token middleware guarding every route.
+- `examples/auth/auth.blood` - group-scoped bearer-token middleware on the `/secret` group (routes plus unmatched paths under that prefix).
 - `examples/capped/capped.blood` - a one-connection cap used by the overload test.
+
+### Route groups and named routes
+
+```blood
+let app = dracula.App.new(State { notes: [] })
+app.group("/api", { mut g => {
+    g.use(require_token)
+    g.not_found(api_missing)
+    g.method_not_allowed(api_method)
+    g.error(api_error)
+    g.get_named("api.notes", "/notes/{id}", show_note)
+}})
+app.get("/secret", secret)
+app.use_route(.Get, "/secret", audit)     // one route-scoped middleware
+let link = app.url("api.notes", ["42"])   // Some("/api/notes/42")
+```
+
+Group prefixes join like `pkg/http` mount prefixes; group middleware wraps group routes and unmatched paths under the prefix; custom handlers fall back from group to app. See [docs/public-api.md](docs/public-api.md#route-groups-named-routes-and-custom-handlers-v03).
 
 ### Effectful handlers
 
