@@ -151,14 +151,16 @@ fn delete_note(mut c: dracula.Ctx<NotesState>) {
     c.wrap(try delete_inner(mut c))
 }
 
-/// Builds the notes application with a fresh store.
+/// Builds the notes application with a fresh store under one `/notes` route group.
 pub fn build_app() -> dracula.App<NotesState> {
     let app = dracula.App.new(NotesState { notes: [], next_id: 1 })
-    app.get("/notes", list_notes)
-    app.post("/notes", create_note)
-    app.get("/notes/{id}", get_note)
-    app.put("/notes/{id}", update_note)
-    app.delete("/notes/{id}", delete_note)
+    app.group("/notes", { mut g => {
+        g.get_named("notes.list", "/", list_notes)
+        g.post_named("notes.create", "/", create_note)
+        g.get_named("notes.show", "/{id}", get_note)
+        g.put_named("notes.update", "/{id}", update_note)
+        g.delete_named("notes.delete", "/{id}", delete_note)
+    }})
     app
 }
 

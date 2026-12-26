@@ -131,3 +131,12 @@ test "deleting a note removes it from the list" {
     assert list.text().contains("keep")
     assert !list.text().contains("drop")
 }
+
+test "named routes reverse to notes paths" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    assert app.url("notes.list", []) == .Some("/notes")
+    assert app.url("notes.show", ["7"]) == .Some("/notes/7")
+    assert app.url("notes.update", ["a b"]) == .Some("/notes/a%20b")
+    assert app.url("notes.missing", []) is .None
+}
