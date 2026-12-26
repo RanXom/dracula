@@ -434,8 +434,12 @@ def scenario_auth(binary):
         status, headers, body = request("GET", "/secret", {"Authorization": "Bearer letmein"})
         expect(status == 200 and b"classified" in body, f"valid token {status} {body!r}")
         expect(headers.get("Content-Type") == "application/json", f"json type {headers}")
+        status, headers, _ = request("GET", "/secret/unknown")
+        expect(status == 401 and headers.get("WWW-Authenticate") == "Bearer", f"group-scoped unknown route {status} {headers}")
         status, _, _ = request("GET", "/elsewhere")
-        expect(status == 401, f"unauthed unknown route {status}")
+        expect(status == 404, f"unknown route outside group {status}")
+        status, _, _ = request("GET", "/secret/unknown", {"Authorization": "Bearer letmein"})
+        expect(status == 404, f"authed unknown group route {status}")
         rc, _, _ = srv.stop(signal.SIGTERM)
         expect(rc == 0, f"auth SIGTERM rc {rc}")
 
