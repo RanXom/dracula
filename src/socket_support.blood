@@ -1,0 +1,61 @@
+/// Shared fixtures and blocking client helpers for real-socket tests.
+namespace dracula
+
+@derive(Copy)
+priv struct FixtureState {
+    calls: u64,
+}
+
+@derive(Copy, std.Json)
+priv struct FixtureJson {
+    ok: bool,
+}
+
+priv fn fixture_hello(mut c: Ctx<FixtureState>) {
+    std.sync.Shared.with_mutex(c.state, { mut s => s.calls += 1 })
+    c.text(200, "hello socket\n")
+}
+
+priv fn fixture_echo(mut c: Ctx<FixtureState>) {
+    let body = c.body_text() ?? ""
+    c.text(200, "echo:$body\n")
+}
+
+priv fn fixture_json(mut c: Ctx<FixtureState>) {
+    c.json(200, FixtureJson { ok: true })
+}
+
+priv fn build_fixture_app() -> App<FixtureState> {
+    let app = App.new(FixtureState { calls: 0 })
+    app.get("/hello", fixture_hello)
+    app.post("/echo", fixture_echo)
+    app.get("/json", fixture_json)
+    app
+}
+
+priv fn send_text(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(text)
+    std.sys.Net.send(fd, bytes)?
+}
+
+priv fn recv_to_eof(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.with_capacity(512)
+    loop {
+        let n = std.sys.Net.recv(fd, mut buf)?
+        if n == 0 { break }
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn recv_until(fd: std.os.Fd, marker: str, mut buf: std.bytes.Bytes) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    loop {
+        let text = std.text.from_utf8_lossy(buf.view_of())
+        if text.contains(marker) { return text }
+        let n = std.sys.Net.recv(fd, mut buf)?
+        if n == 0 { return std.text.from_utf8_lossy(buf.view_of()) }
+    }
+}
+
+priv fn connect_fixture(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+}
