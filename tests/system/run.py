@@ -6,6 +6,7 @@ on 127.0.0.1:8080, and checks behavior over real sockets and signals.
 """
 import http.client
 import json
+import concurrent.futures
 import os
 import signal
 import socket
@@ -117,6 +118,67 @@ def raw_exchange(payload, timeout=3.0):
         return b"".join(chunks)
 
 
+def scenario_concurrent(binary):
+    with Server(binary) as srv:
+        workers = 32
+        per_worker = 20
+
+        def worker(_index):
+            conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5.0)
+            try:
+                for _ in range(per_worker):
+                    conn.request("GET", "/")
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    if resp.status != 200 or not body.startswith(b"hello "):
+                        return False
+                return True
+            finally:
+                conn.close()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(worker, range(workers)))
+        expect(all(results), f"concurrent requests failed: {results.count(False)} workers")
+        rss_kb = 0
+        try:
+            with open(f"/proc/{srv.proc.pid}/status", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        rss_kb = int(line.split()[1])
+        except OSError:
+            pass
+        expect(rss_kb < 102400, f"server RSS too high: {rss_kb} KiB")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"concurrent SIGTERM rc {rc}")
+        print(f"system: {workers * per_worker} keep-alive requests ok, rss={rss_kb} KiB")
+
+
+def scenario_drain(binary):
+    srv = Server(binary)
+    srv.__enter__()
+    try:
+        idle = socket.create_connection(("127.0.0.1", PORT), timeout=2.0)
+        idle.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n")
+        started = time.time()
+        rc, out, err = srv.stop(signal.SIGTERM, timeout=9.0)
+        elapsed = time.time() - started
+        expect(rc == 0, f"drain exit code {rc} stderr={err!r}")
+        expect(elapsed < 8.0, f"drain took too long: {elapsed:.2f}s")
+        try:
+            idle.settimeout(1.0)
+            data = idle.recv(4096)
+            expect(data == b"", f"draining server kept idle connection open: {data[:40]!r}")
+        except (ConnectionResetError, BrokenPipeError, socket.timeout):
+            pass
+        finally:
+            idle.close()
+        print(f"system: drain exited in {elapsed:.2f}s")
+    finally:
+        if srv.proc is not None and srv.proc.poll() is None:
+            srv.proc.kill()
+            srv.proc.communicate()
+
+
 def scenario_wire_limits(binary):
     with Server(binary) as srv:
         reply = raw_exchange(b"BADREQUEST\r\n\r\n")
@@ -209,6 +271,10 @@ def main():
     print("system: auth ok")
     scenario_wire_limits(hello)
     print("system: wire limits ok")
+    scenario_drain(hello)
+    print("system: drain ok")
+    scenario_concurrent(hello)
+    print("system: concurrency ok")
     return 0
 
 
