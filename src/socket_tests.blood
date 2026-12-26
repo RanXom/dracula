@@ -1,0 +1,109 @@
+namespace dracula
+
+@derive(Copy)
+priv struct SockState {}
+
+priv fn hello_socket(mut c: Ctx<SockState>) {
+    c.text(200, "hello socket\n")
+}
+
+@timeout(ms: 5000)
+test "serve_on answers a real socket request and cancels cleanly" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                let request = std.bytes.of_str("GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                std.sys.Net.send(fd, request)?
+                let buf = std.bytes.Bytes.with_capacity(256)
+                loop {
+                    let n = std.sys.Net.recv(fd, mut buf)?
+                    if n == 0 { break }
+                }
+                let text = std.text.from_utf8_lossy(buf.view_of())
+                assert text.contains("HTTP/1.1 200 OK")
+                assert text.contains("hello socket\n")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let app = App.new(SockState {})
+            app.get("/hello", hello_socket)
+            let outcome: str = try {
+                serve_on(listener, app, Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
+
+priv fn one_socket(mut c: Ctx<SockState>) {
+    c.text(200, "one\n")
+}
+
+priv fn two_socket(mut c: Ctx<SockState>) {
+    c.text(200, "two\n")
+}
+
+priv fn send_text(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(text)
+    std.sys.Net.send(fd, bytes)?
+}
+
+priv fn recv_until(fd: std.os.Fd, marker: str, mut buf: std.bytes.Bytes) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    loop {
+        let text = std.text.from_utf8_lossy(buf.view_of())
+        if text.contains(marker) { return text }
+        let n = std.sys.Net.recv(fd, mut buf)?
+        if n == 0 { return std.text.from_utf8_lossy(buf.view_of()) }
+    }
+}
+
+@timeout(ms: 5000)
+test "keep-alive reuses one connection for two requests" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                let buf = std.bytes.Bytes.with_capacity(256)
+                send_text(fd, "GET /one HTTP/1.1\r\nHost: x\r\n\r\n")?
+                let first = recv_until(fd, "one\n", mut buf)?
+                assert first.contains("HTTP/1.1 200 OK")
+                assert first.contains("one\n")
+                send_text(fd, "GET /two HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+                let second = recv_until(fd, "two\n", mut buf)?
+                assert second.contains("two\n")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let app = App.new(SockState {})
+            app.get("/one", one_socket)
+            app.get("/two", two_socket)
+            let outcome: str = try {
+                serve_on(listener, app, Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
