@@ -299,3 +299,85 @@ test "absolute-form request targets route by the path after the authority" {
         }
     }
 }
+
+@timeout(ms: 10000)
+test "pipelined requests with a response above PIPE_CAP stay ordered" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move fd)
+                send_text(fd, "GET /big HTTP/1.1\r\nHost: x\r\n\r\nGET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+                let text = recv_to_eof(fd)?
+                assert text.len() > 300_000
+                let first = text.find("HTTP/1.1 200 OK") ?? 99999
+                let second = text.find_from("HTTP/1.1 200 OK", first + 1) ?? 99999
+                let hello = text.find("hello socket\n") ?? 99999
+                assert first < second
+                assert second < hello
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
+
+@timeout(ms: 5000)
+test "a partial request is closed after the idle timeout" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move fd)
+                send_text(fd, "GET /hello HTTP/1.1\r\nHost: x\r\n")?
+                let buf = std.bytes.Bytes.with_capacity(64)
+                let closed: bool = try {
+                    let hang: bool = true
+                    loop {
+                        let n = std.sys.Net.recv(fd, mut buf)?
+                        if n == 0 {
+                            hang = false
+                            break
+                        }
+                    }
+                    !hang
+                } catch {
+                    std.sys.IoError { .. } => true,
+                }
+                assert closed
+                let text = std.text.from_utf8_lossy(buf.view_of())
+                assert text.contains("408")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024, idle_ms: 80 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
