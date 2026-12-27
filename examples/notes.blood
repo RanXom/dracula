@@ -22,8 +22,29 @@ fn list_notes(mut c: dracula.Ctx<NotesState>) {
     c.json(200, all)
 }
 
-fn create_inner(mut c: dracula.Ctx<NotesState>) -> () fails { dracula.BadJson } {
-    let input: NewNote = c.body_json()?
+@derive(Copy)
+enum CreateError {
+    BadJson,
+    Blank,
+}
+
+impl dracula.ToStatus for CreateError {
+    fn to_status(e: CreateError) -> u16 {
+        match e {
+            CreateError.BadJson => 422,
+            CreateError.Blank => 400,
+        }
+    }
+}
+
+fn create_inner(mut c: dracula.Ctx<NotesState>) -> () fails { CreateError } {
+    let input: NewNote = match try parse_new_note(mut c) {
+        .Ok(v) => v,
+        .Err(_) => fail CreateError.BadJson,
+    }
+    if input.text.trim().len() == 0 {
+        fail CreateError.Blank
+    }
     let made = std.sync.Shared.with_mutex(c.state, { mut s => {
         let id = s.next_id
         s.next_id += 1
@@ -60,6 +81,7 @@ fn get_note(mut c: dracula.Ctx<NotesState>) {
 @derive(Copy)
 enum UpdateError {
     BadJson,
+    Blank,
     Missing,
 }
 
@@ -67,6 +89,7 @@ impl dracula.ToStatus for UpdateError {
     fn to_status(e: UpdateError) -> u16 {
         match e {
             UpdateError.BadJson => 422,
+            UpdateError.Blank => 400,
             UpdateError.Missing => 404,
         }
     }
@@ -77,6 +100,9 @@ fn update_inner(mut c: dracula.Ctx<NotesState>) -> () fails { UpdateError } {
     let input: NewNote = match try parse_new_note(mut c) {
         .Ok(v) => v,
         .Err(_) => fail UpdateError.BadJson,
+    }
+    if input.text.trim().len() == 0 {
+        fail UpdateError.Blank
     }
     let updated = std.sync.Shared.with_mutex(c.state, { mut s => {
         let out: Option<Note> = .None
