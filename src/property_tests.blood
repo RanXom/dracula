@@ -39,3 +39,35 @@ test "decode_component round-trips generated alphanumeric text" (seed: u64) {
         assert decoded == expected
     }
 }
+
+test "parse_u64_opt never traps on arbitrary ASCII" (seed: u64) {
+    let state: u64 = seed + 31
+    let alphabet: [u8; 19] = b"0123456789+- abcdef"
+    for _ in 0..64 {
+        let raw = std.bytes.Bytes.with_capacity(12)
+        for _ in 0..12 {
+            state = lcg_next(state)
+            let idx: u64 = (state >> 32) % 19
+            raw.push_byte(alphabet[idx])
+        }
+        let raw_bytes: [u8] = raw.view_of()
+        let text = std.bytes.to_str(raw_bytes) ?? ""
+        let parsed = parse_u64_opt(text)
+        let ok = match parsed {
+            .Some(_) => true,
+            .None => true,
+        }
+        assert ok
+    }
+}
+
+test "parse_u64_opt round-trips random 32-bit values" (seed: u64) {
+    let state: u64 = seed + 7
+    for _ in 0..32 {
+        state = lcg_next(state)
+        let value: u64 = (state >> 16) & 0xFFFF_FFFF
+        let text: str = "$value"
+        let parsed = parse_u64_opt(text) ?? 0
+        assert parsed == value
+    }
+}
