@@ -72,3 +72,11 @@ test "body_json decodes valid input and wraps invalid input as 422" {
     assert bad.status() == 422
     assert bad.text() == "Unprocessable Content\n"
 }
+test "body_json rejects trailing tokens after the JSON value" {
+    let app = App.new(Empty {})
+    defer App.close(move app)
+    app.post("/json", read_json)
+    let res = app.call(.Post, "/json", "", r#"{"n": 1} extra"#)?
+    assert res.status() == 422
+    assert res.text() == "Unprocessable Content\n"
+}
