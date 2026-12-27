@@ -14,12 +14,12 @@ pub struct Ctx<S> {
     pub now_ms: u64,
 }
 
-/// Sets a `text/plain` response.
+/// Sets a `text/plain` response. `body` is moved; use `move owned` for heap strings.
 pub fn Ctx.text<S: std.Portable>(mut c: Ctx<S>, status: u16, move body: str) {
     c.res = http.Response.text(status, move body)
 }
 
-/// Sets a `text/html; charset=utf-8` response.
+/// Sets a `text/html; charset=utf-8` response. The body is not escaped; escape user data first.
 pub fn Ctx.html<S: std.Portable>(mut c: Ctx<S>, status: u16, move body: str) {
     c.res = http.Response.text(status, move body).with_content_type("text/html; charset=utf-8")
 }
