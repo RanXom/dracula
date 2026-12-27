@@ -113,12 +113,15 @@ pub fn Ctx.path<S: std.Portable>(c: Ctx<S>) -> str {
     std.text.from_utf8_lossy(raw)
 }
 
-/// First request header matching `name`, ASCII case-insensitively.
+/// First request header matching `name`, ASCII case-insensitively. Values are trimmed and
+/// must be valid UTF-8; an empty value returns `Some("")`.
 pub fn Ctx.header<S: std.Portable>(c: Ctx<S>, name: str) -> Option<str> {
     c.req.header(name)
 }
 
-/// Token from an `Authorization: Bearer <token>` header, when present and valid.
+/// Token from an `Authorization: Bearer <token>` header, when present and valid. The scheme
+/// matches case-insensitively, extra spaces before the token are skipped, and tokens with
+/// internal whitespace are rejected.
 pub fn Ctx.bearer<S: std.Portable>(c: Ctx<S>) -> Option<str> {
     c.req.bearer()
 }
