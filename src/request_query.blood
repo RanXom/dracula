@@ -80,7 +80,7 @@ priv fn find_byte_in_bytes_str(s: str, from: u64, to: u64, needle: u8) -> u64 {
     to
 }
 
-/// Parses a decimal `u64`, returning `None` for junk or overflow.
+/// Parses a decimal `u64`, returning `None` for empty input, signs, junk or overflow.
 pub fn parse_u64_opt(s: str) -> Option<u64> {
     let value: u64 = try {
         std.num.parse_u64(s)?
@@ -91,7 +91,8 @@ pub fn parse_u64_opt(s: str) -> Option<u64> {
     .Some(value)
 }
 
-/// Returns the named path parameter parsed as decimal `u64`.
+/// Returns the named path parameter parsed as decimal `u64`. Missing names, junk and overflow
+/// all return `None`.
 pub fn Ctx.param_u64<S: std.Portable>(c: Ctx<S>, name: str) -> Option<u64> {
     match c.param(name) {
         .Some(raw) => parse_u64_opt(raw),
