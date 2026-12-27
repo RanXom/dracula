@@ -37,12 +37,13 @@ pub fn Ctx.bytes<S: std.Portable>(mut c: Ctx<S>, status: u16, content_type: str,
     c.res = response.with_content_type(content_type)
 }
 
-/// Sets a response with an empty body for `status`.
+/// Sets a response with an empty body for `status`. Use it for bodyless statuses such as 202
+/// or 304; see `no_content` for 204 shorthand.
 pub fn Ctx.empty<S: std.Portable>(mut c: Ctx<S>, status: u16) {
     c.res = http.Response.empty(status)
 }
 
-/// Sets a `204 No Content` response.
+/// Sets a `204 No Content` response. The HTTP shell emits no body or length for this status.
 pub fn Ctx.no_content<S: std.Portable>(mut c: Ctx<S>) {
     c.res = http.Response.no_content()
 }
