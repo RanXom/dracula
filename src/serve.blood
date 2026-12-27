@@ -19,7 +19,8 @@ priv fn open_listener(cfg: Config) -> std.os.Fd needs { std.sys.Net } fails { st
     }
 }
 
-/// Serves an app with default configuration and graceful signal shutdown.
+/// Serves an app with default configuration and graceful signal shutdown. Use `serve_with` for a
+/// custom port, address or limits, and `serve_on` for embedding and tests.
 ///
 /// Binds `127.0.0.1:8080`, watches SIGINT and SIGTERM, drains for the configured
 /// drain time, and releases app state on every recoverable exit path.
