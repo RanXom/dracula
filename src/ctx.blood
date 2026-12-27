@@ -48,12 +48,14 @@ pub fn Ctx.no_content<S: std.Portable>(mut c: Ctx<S>) {
     c.res = http.Response.no_content()
 }
 
-/// Sets a `302 Found` response with a `Location` header and empty body.
+/// Sets a `302 Found` response with a `Location` header and empty body. Invalid location
+/// values are rejected by header validation and leave the response without Location.
 pub fn Ctx.redirect<S: std.Portable>(mut c: Ctx<S>, location: str) {
     c.res = http.Response.empty(302).with_header("Location", location)
 }
 
-/// Sets a `308 Permanent Redirect` response with a `Location` header and empty body.
+/// Sets a `308 Permanent Redirect` response with a `Location` header and empty body. The
+/// method and body survive a 308 redirect.
 pub fn Ctx.redirect_permanent<S: std.Portable>(mut c: Ctx<S>, location: str) {
     c.res = http.Response.empty(308).with_header("Location", location)
 }
