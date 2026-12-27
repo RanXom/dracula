@@ -19,9 +19,17 @@ pub fn BuildError.message(e: BuildError) -> str {
     }
 }
 
-/// Wraps a `pkg/http` route conflict with its readable diagnostic.
+/// Wraps a `pkg/http` route conflict with a short readable diagnostic naming the route.
 pub fn BuildError.route_conflict(e: http.RouteConflict) -> BuildError {
-    BuildError.RouteConflict { message: std.text.show(e) }
+    let message: str = match e {
+        http.RouteConflict.Duplicate { method, path, .. } => "duplicate route ${http.method_name(method)} $path",
+        http.RouteConflict.AmbiguousParam { first_path, second_path, .. } => "ambiguous parameter patterns '$first_path' and '$second_path'",
+        http.RouteConflict.AmbiguousAffix { first_path, second_path, .. } => "overlapping affix patterns '$first_path' and '$second_path'",
+        http.RouteConflict.DuplicateRouteId { id } => "duplicate route id $id",
+        http.RouteConflict.InvalidPattern { path, reason, .. } => "invalid route pattern '$path': $reason",
+        http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit } => "route table needs $worst_visits visits, above the limit $limit",
+    }
+    BuildError.RouteConflict { message }
 }
 
 /// Maps an error value to the HTTP status a handler should return.
