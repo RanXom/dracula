@@ -8,8 +8,6 @@ pub enum BuildError {
     RouteConflict { message: str },
     /// More middleware were registered than the fixed chain can hold.
     TooManyMiddleware { max: u64 },
-    /// A route was registered after the compiled table stopped accepting routes.
-    LateRoute { pattern: str },
 }
 
 /// Returns a human-readable explanation of a build failure.
@@ -17,7 +15,6 @@ pub fn BuildError.message(e: BuildError) -> str {
     match e {
         BuildError.RouteConflict { message } => message.clone(),
         BuildError.TooManyMiddleware { max } => "at most $max middleware functions are supported",
-        BuildError.LateRoute { pattern } => "cannot register route '$pattern' after serve started",
     }
 }
 
