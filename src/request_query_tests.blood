@@ -105,3 +105,16 @@ test "plus signs in path parameters stay plus signs" {
     let res = app.call(.Get, "/files/a+b.json")?
     assert res.text() == "name=a+b\n"
 }
+priv fn mixed_params(mut c: Ctx<Q>) {
+    let org = c.param("org") ?? "-"
+    let rest = c.param("rest") ?? "-"
+    c.text(200, "org=$org rest=$rest\n")
+}
+
+test "wildcards keep their name and order after earlier params" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/orgs/{org}/files/*rest", mixed_params)
+    let res = app.call(.Get, "/orgs/acme/files/a/b/c")?
+    assert res.text() == "org=acme rest=a/b/c\n"
+}
