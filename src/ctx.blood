@@ -60,19 +60,22 @@ pub fn Ctx.redirect_permanent<S: std.Portable>(mut c: Ctx<S>, location: str) {
     c.res = http.Response.empty(308).with_header("Location", location)
 }
 
-/// Replaces a pending response header. Returns `false` and changes nothing when
-/// `name` or `value` is invalid or names a framing or hop-by-hop header.
+/// Replaces a pending response header. Returns `false` and changes nothing when `name` or
+/// `value` is invalid or names a framing or hop-by-hop header. Matching is ASCII
+/// case-insensitive, and an explicit `Content-Type` outranks body helper defaults.
 pub fn Ctx.set_header<S: std.Portable>(mut c: Ctx<S>, name: str, value: str) -> bool {
     c.headers.set(name, value)
 }
 
-/// Appends a pending response header. Returns `false` and changes nothing when
-/// `name` or `value` is invalid or names a framing or hop-by-hop header.
+/// Appends a pending response header. Returns `false` and changes nothing when `name` or
+/// `value` is invalid or names a framing or hop-by-hop header. Repeated `Set-Cookie` values
+/// keep their order; a later valid `Content-Type` replaces the earlier one.
 pub fn Ctx.add_header<S: std.Portable>(mut c: Ctx<S>, name: str, value: str) -> bool {
     c.headers.push(name, value)
 }
 
-/// Maps a failure result to a response through `ToStatus`.
+/// Maps a failure result to a response through `ToStatus`. The mapped status is rendered by
+/// `http.Response.status`, so the body is the standard reason phrase and no internals leak.
 ///
 /// Use `c.wrap(try helper(mut c))` so handlers stay fail-free while helpers keep
 /// typed failure rows. On success the current response stays untouched.
