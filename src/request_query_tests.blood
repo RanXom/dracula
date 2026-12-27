@@ -98,3 +98,10 @@ test "encoded query keys match decoded names" {
     let res = app.call(.Get, "/search?%61=encoded")?
     assert res.text() == "a=encoded b=- page=0 missing=-\n"
 }
+test "plus signs in path parameters stay plus signs" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/files/{name}.json", show_affix)
+    let res = app.call(.Get, "/files/a+b.json")?
+    assert res.text() == "name=a+b\n"
+}
