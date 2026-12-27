@@ -146,3 +146,20 @@ test "middleware can replace the response after next returns" {
 test "MAX_MIDDLEWARE is the documented sixteen" {
     assert MAX_MIDDLEWARE == 16
 }
+priv fn pattern_header(mut c: Ctx<Trace>, move next: Next<Trace>) {
+    let pattern = c.pattern()
+    let _ = c.set_header("X-Pattern", pattern)
+    next.run(mut c)
+}
+
+test "middleware sees an empty pattern on unmatched routes" {
+    let app = App.new(Trace { events: [], body_calls: 0 })
+    defer App.close(move app)
+    app.use(pattern_header)
+    app.get("/hi", traced_hello)
+    let matched = app.call(.Get, "/hi")?
+    assert (matched.header("X-Pattern") ?? "missing") == "/hi"
+    let missing = app.call(.Get, "/other")?
+    assert missing.status() == 404
+    assert (missing.header("X-Pattern") ?? "missing") == ""
+}
