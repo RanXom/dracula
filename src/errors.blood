@@ -1,7 +1,8 @@
 /// Build failures and error-to-status mappings for Dracula.
 namespace dracula
 
-/// Failure raised while validating or compiling an application.
+/// Failure raised while validating or compiling an application. `message()` renders a short
+/// explanation for logs and test failures.
 @derive(Eq, Show)
 pub enum BuildError {
     /// Two routes conflict, or a pattern is invalid.
@@ -53,7 +54,8 @@ impl ToStatus for std.sys.IoError {
     fn to_status(_e: Self) -> u16 { 500 }
 }
 
-/// Failure returned when a request body is not valid JSON for the expected type.
+/// Failure returned when a request body is not valid JSON for the expected type. It carries no
+/// payload so error bodies cannot echo raw request bytes.
 ///
 /// Maps to `422 Unprocessable Content` through `ToStatus`.
 @derive(Copy, Eq, Show)
