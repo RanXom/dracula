@@ -24,13 +24,14 @@ pub fn Ctx.html<S: std.Portable>(mut c: Ctx<S>, status: u16, move body: str) {
     c.res = http.Response.text(status, move body).with_content_type("text/html; charset=utf-8")
 }
 
-/// Encodes `value` as JSON and sets an `application/json` response.
+/// Encodes `value` as JSON and sets an `application/json` response. Encoding traps on an
+/// `std.Json` implementation error, so ordinary derived structs stay safe.
 pub fn Ctx.json<S: std.Portable, T: std.Json>(mut c: Ctx<S>, status: u16, value: T) {
     c.res = http.Response.json(status, value)
 }
 
-/// Sets a binary response with `content_type`, or `application/octet-stream`
-/// when `content_type` is empty or invalid.
+/// Sets a binary response with `content_type`, or `application/octet-stream` when
+/// `content_type` is empty or invalid. Headers set through `set_header` still apply.
 pub fn Ctx.bytes<S: std.Portable>(mut c: Ctx<S>, status: u16, content_type: str, move body: Vec<u8>) {
     let response = http.Response.bytes(status, move body)
     c.res = response.with_content_type(content_type)
