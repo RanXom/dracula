@@ -72,3 +72,31 @@ test "body_json decodes valid input and wraps invalid input as 422" {
     assert bad.status() == 422
     assert bad.text() == "Unprocessable Content\n"
 }
+test "body_json rejects trailing tokens after the JSON value" {
+    let app = App.new(Empty {})
+    defer App.close(move app)
+    app.post("/json", read_json)
+    let res = app.call(.Post, "/json", "", r#"{"n": 1} extra"#)?
+    assert res.status() == 422
+    assert res.text() == "Unprocessable Content\n"
+}
+test "body_json accepts an empty object for a zero-field type" {
+    let app = App.new(Empty {})
+    defer App.close(move app)
+    app.post("/empty", read_zero)
+    let res = app.call(.Post, "/empty", "", "{}")?
+    assert res.status() == 200
+    assert res.text() == "zero\n"
+}
+
+priv fn read_zero_inner(mut c: Ctx<Empty>) -> () fails { BadJson } {
+    let _value: Zero = c.body_json()?
+    c.text(200, "zero\n")
+}
+
+priv fn read_zero(mut c: Ctx<Empty>) {
+    c.wrap(try read_zero_inner(mut c))
+}
+
+@derive(std.Json)
+priv struct Zero {}

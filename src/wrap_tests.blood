@@ -146,3 +146,20 @@ test "wrap replaces a partial response when the helper fails" {
     assert res.status() == 404
     assert res.text() == "Not Found\n"
 }
+priv fn succeed() -> () fails { Gone } {
+    if false { fail Gone { why: "never" } }
+}
+
+priv fn success_keeps_response(mut c: Ctx<W>) {
+    c.text(202, "kept\n")
+    c.wrap(try succeed())
+}
+
+test "wrap leaves an existing response intact on success" {
+    let app = App.new(W {})
+    defer App.close(move app)
+    app.get("/kept", success_keeps_response)
+    let res = app.call(.Get, "/kept")?
+    assert res.status() == 202
+    assert res.text() == "kept\n"
+}

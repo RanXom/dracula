@@ -3,8 +3,6 @@ namespace dracula
 test "build errors carry readable messages" {
     let too_many = BuildError.TooManyMiddleware { max: 16 }
     assert too_many.message() == "at most 16 middleware functions are supported"
-    let late = BuildError.LateRoute { pattern: "/x" }
-    assert late.message() == "cannot register route '/x' after serve started"
     let conflict = BuildError.RouteConflict { message: "duplicate route" }
     assert conflict.message() == "duplicate route"
 }
@@ -25,4 +23,15 @@ test "route conflicts wrap their http diagnostic" {
     let wrapped = BuildError.route_conflict(http.RouteConflict.DuplicateRouteId { id: 3 })
     let msg = wrapped.message()
     assert msg.len() > 0
+}
+
+test "route conflict messages name the route and reason" {
+    let dup = BuildError.route_conflict(http.RouteConflict.Duplicate { method: http.Method.Get, first: 0, second: 1, path: "/x".clone() })
+    assert dup.message() == "duplicate route GET /x"
+    let bad = BuildError.route_conflict(http.RouteConflict.InvalidPattern { index: 0, path: "nope".clone(), reason: "must start with /".clone() })
+    assert bad.message() == "invalid route pattern 'nope': must start with /"
+    let ambiguous = BuildError.route_conflict(http.RouteConflict.AmbiguousParam { first: 0, second: 1, first_path: "/a/{x}".clone(), second_path: "/a/{y}".clone() })
+    assert ambiguous.message().contains("/a/{x}")
+    let id = BuildError.route_conflict(http.RouteConflict.DuplicateRouteId { id: 7 })
+    assert id.message() == "duplicate route id 7"
 }

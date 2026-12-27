@@ -8,8 +8,8 @@ priv fn hex_value(b: u8) -> Option<u8> {
     .None
 }
 
-/// Decodes `%XX` escapes and, when `plus_as_space` is set, turns `+` into a
-/// space. Returns `None` for malformed escapes or invalid UTF-8.
+/// Decodes `%XX` escapes and, when `plus_as_space` is set, turns `+` into a space. Malformed
+/// escapes and invalid UTF-8 return `None`; valid input returns an owned string.
 pub fn decode_component(raw: [u8], plus_as_space: bool) -> Option<str> {
     let out = std.bytes.Bytes.with_capacity(raw.len)
     let i: u64 = 0
