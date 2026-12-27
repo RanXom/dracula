@@ -3,7 +3,8 @@ namespace dracula
 
 priv const CALL_MAX_BODY: u64 = 1_048_576
 
-/// Owned response returned by `App.call`.
+/// Owned response returned by `App.call`. It holds the status, headers and body after dispatch,
+/// middleware and response helpers have run.
 pub struct TestResponse {
     priv res: http.Response,
 }
