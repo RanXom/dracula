@@ -1,0 +1,142 @@
+/// In-memory JSON notes API built with Dracula.
+namespace example.notes
+
+@derive(std.Json, Eq, Show)
+pub struct Note {
+    id: u64,
+    text: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NewNote {
+    text: str,
+}
+
+pub struct NotesState {
+    notes: Vec<Note>,
+    next_id: u64,
+}
+
+fn list_notes(mut c: dracula.Ctx<NotesState>) {
+    let all = std.sync.Shared.with_mutex(c.state, { s => s.notes.clone() })
+    c.json(200, all)
+}
+
+fn create_inner(mut c: dracula.Ctx<NotesState>) -> () fails { dracula.BadJson } {
+    let input: NewNote = c.body_json()?
+    let made = std.sync.Shared.with_mutex(c.state, { mut s => {
+        let id = s.next_id
+        s.next_id += 1
+        let note = Note { id, text: input.text.clone() }
+        s.notes.push(note.clone())
+        note
+    } })
+    c.json(201, made)
+}
+
+fn create_note(mut c: dracula.Ctx<NotesState>) {
+    c.wrap(try create_inner(mut c))
+}
+
+fn get_inner(mut c: dracula.Ctx<NotesState>) -> () fails { std.NotFound } {
+    let id = c.param_u64("id") ?? 0
+    let found = std.sync.Shared.with_mutex(c.state, { s => {
+        let out: Option<Note> = .None
+        for n in s.notes {
+            if n.id == id { out = .Some(n.clone()) }
+        }
+        out
+    } })
+    match found {
+        .Some(note) => c.json(200, note),
+        .None => fail std.NotFound {},
+    }
+}
+
+fn get_note(mut c: dracula.Ctx<NotesState>) {
+    c.wrap(try get_inner(mut c))
+}
+
+@derive(Copy)
+enum UpdateError {
+    BadJson,
+    Missing,
+}
+
+impl dracula.ToStatus for UpdateError {
+    fn to_status(e: UpdateError) -> u16 {
+        match e {
+            UpdateError.BadJson => 422,
+            UpdateError.Missing => 404,
+        }
+    }
+}
+
+fn update_inner(mut c: dracula.Ctx<NotesState>) -> () fails { UpdateError } {
+    let id = c.param_u64("id") ?? 0
+    let input: NewNote = match try parse_new_note(mut c) {
+        .Ok(v) => v,
+        .Err(_) => fail UpdateError.BadJson,
+    }
+    let updated = std.sync.Shared.with_mutex(c.state, { mut s => {
+        let out: Option<Note> = .None
+        for i in 0..s.notes.len() {
+            if s.notes[i].id == id {
+                s.notes[i].text = input.text.clone()
+                out = .Some(s.notes[i].clone())
+            }
+        }
+        out
+    } })
+    match updated {
+        .Some(note) => c.json(200, note),
+        .None => fail UpdateError.Missing,
+    }
+}
+
+fn parse_new_note(mut c: dracula.Ctx<NotesState>) -> NewNote fails { dracula.BadJson } {
+    c.body_json()?
+}
+
+fn update_note(mut c: dracula.Ctx<NotesState>) {
+    c.wrap(try update_inner(mut c))
+}
+
+fn delete_inner(mut c: dracula.Ctx<NotesState>) -> () fails { std.NotFound } {
+    let id = c.param_u64("id") ?? 0
+    let removed = std.sync.Shared.with_mutex(c.state, { mut s => {
+        let out: Option<Note> = .None
+        for i in 0..s.notes.len() {
+            if s.notes[i].id == id {
+                out = .Some(s.notes.swap_remove(i)?)
+                break
+            }
+        }
+        out
+    } })
+    match removed {
+        .Some(_) => c.no_content(),
+        .None => fail std.NotFound {},
+    }
+}
+
+fn delete_note(mut c: dracula.Ctx<NotesState>) {
+    c.wrap(try delete_inner(mut c))
+}
+
+/// Builds the notes application with a fresh store.
+pub fn build_app() -> dracula.App<NotesState> {
+    let app = dracula.App.new(NotesState { notes: [], next_id: 1 })
+    app.get("/notes", list_notes)
+    app.post("/notes", create_note)
+    app.get("/notes/{id}", get_note)
+    app.put("/notes/{id}", update_note)
+    app.delete("/notes/{id}", delete_note)
+    app
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host } {
+        dracula.serve(build_app())?
+    }
+}

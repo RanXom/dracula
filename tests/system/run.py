@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""System tests for Dracula example servers.
+
+Builds the tracked Blood examples in release mode, runs the resulting binaries
+on 127.0.0.1:8080, and checks behavior over real sockets and signals.
+"""
+import http.client
+import json
+import concurrent.futures
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BUILD_DIR = Path(tempfile.mkdtemp(prefix="dracula-system-"))
+PORT = 8080
+
+
+def blood_env():
+    env = os.environ.copy()
+    env.setdefault("BLOOD_JOBS", "4")
+    env.setdefault("BLOOD_THREADS", "4")
+    env.setdefault("MAKEFLAGS", "-j4")
+    env.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", "4")
+    env.setdefault("GOMAXPROCS", "4")
+    return env
+
+
+def build(entry, name):
+    out = BUILD_DIR / name
+    cmd = ["blood", "build", entry, "--release", "-o", str(out)]
+    res = subprocess.run(cmd, cwd=ROOT, env=blood_env(), capture_output=True, text=True)
+    if res.returncode != 0:
+        raise AssertionError(f"build failed for {entry}:\n{res.stdout}\n{res.stderr}")
+    return out
+
+
+class Server:
+    def __init__(self, binary, port=PORT):
+        self.binary = binary
+        self.port = port
+        self.proc = None
+
+    def __enter__(self):
+        self.proc = subprocess.Popen(
+            [str(self.binary)], cwd=BUILD_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                out, err = self.proc.communicate()
+                raise AssertionError(f"server exited early rc={self.proc.returncode}: {out} {err}")
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
+                    return self
+            except OSError:
+                time.sleep(0.05)
+        self.stop(signal.SIGKILL)
+        raise AssertionError("server did not start listening in time")
+
+    def stop(self, sig=signal.SIGTERM, timeout=8.0):
+        if self.proc is None:
+            return None
+        if self.proc.poll() is None:
+            self.proc.send_signal(sig)
+        try:
+            out, err = self.proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            out, err = self.proc.communicate()
+            raise AssertionError(f"server did not stop after {sig.name} within {timeout}s")
+        return self.proc.returncode, out, err
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self.stop()
+            except AssertionError:
+                self.proc.kill()
+                self.proc.communicate()
+        return False
+
+
+def request(method, path, headers=None, body=None, timeout=3.0):
+    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=timeout)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        resp = conn.getresponse()
+        data = resp.read()
+        return resp.status, dict(resp.getheaders()), data
+    finally:
+        conn.close()
+
+
+def expect(cond, message):
+    if not cond:
+        raise AssertionError(message)
+
+
+def raw_exchange(payload, timeout=3.0):
+    with socket.create_connection(("127.0.0.1", PORT), timeout=timeout) as sock:
+        sock.sendall(payload)
+        sock.settimeout(timeout)
+        chunks = []
+        try:
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+        except (ConnectionResetError, socket.timeout):
+            pass
+        return b"".join(chunks)
+
+
+def scenario_concurrent(binary):
+    with Server(binary) as srv:
+        workers = 32
+        per_worker = 20
+
+        def worker(_index):
+            conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5.0)
+            try:
+                for _ in range(per_worker):
+                    conn.request("GET", "/")
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    if resp.status != 200 or not body.startswith(b"hello "):
+                        return False
+                return True
+            finally:
+                conn.close()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(worker, range(workers)))
+        expect(all(results), f"concurrent requests failed: {results.count(False)} workers")
+        rss_kb = 0
+        try:
+            with open(f"/proc/{srv.proc.pid}/status", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        rss_kb = int(line.split()[1])
+        except OSError:
+            pass
+        expect(rss_kb < 102400, f"server RSS too high: {rss_kb} KiB")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"concurrent SIGTERM rc {rc}")
+        print(f"system: {workers * per_worker} keep-alive requests ok, rss={rss_kb} KiB")
+
+
+def scenario_drain(binary):
+    srv = Server(binary)
+    srv.__enter__()
+    try:
+        idle = socket.create_connection(("127.0.0.1", PORT), timeout=2.0)
+        idle.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n")
+        started = time.time()
+        rc, out, err = srv.stop(signal.SIGTERM, timeout=9.0)
+        elapsed = time.time() - started
+        expect(rc == 0, f"drain exit code {rc} stderr={err!r}")
+        expect(elapsed < 8.0, f"drain took too long: {elapsed:.2f}s")
+        try:
+            idle.settimeout(1.0)
+            data = idle.recv(4096)
+            expect(data == b"", f"draining server kept idle connection open: {data[:40]!r}")
+        except (ConnectionResetError, BrokenPipeError, socket.timeout):
+            pass
+        finally:
+            idle.close()
+        print(f"system: drain exited in {elapsed:.2f}s")
+    finally:
+        if srv.proc is not None and srv.proc.poll() is None:
+            srv.proc.kill()
+            srv.proc.communicate()
+
+
+def scenario_wire_limits(binary):
+    with Server(binary) as srv:
+        reply = raw_exchange(b"BADREQUEST\r\n\r\n")
+        expect(b"400" in reply, f"malformed status {reply[:80]!r}")
+        headers = "".join(f"X-H{i}: v\r\n" for i in range(33))
+        reply = raw_exchange(("GET / HTTP/1.1\r\nHost: x\r\n" + headers + "Connection: close\r\n\r\n").encode())
+        expect(b"431" in reply, f"header limit status {reply[:80]!r}")
+        long_target = "/" + "a" * 9000
+        reply = raw_exchange(f"GET {long_target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
+        expect(b"414" in reply, f"target limit status {reply[:80]!r}")
+        reply = raw_exchange(
+            b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1048577\r\nConnection: close\r\n\r\n"
+        )
+        expect(b"413" in reply, f"body limit status {reply[:80]!r}")
+        # The server still serves a valid request after refusals.
+        status, _, body = request("GET", "/")
+        expect(status == 200 and b"hello" in body, f"server unhealthy after refusals {status} {body!r}")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"wire SIGTERM rc {rc}")
+
+
+def scenario_hello(binary):
+    with Server(binary) as srv:
+        status, headers, body = request("GET", "/")
+        expect(status == 200, f"GET / status {status}")
+        expect(body == b"hello 1\n", f"GET / body {body!r}")
+        status2, _, body2 = request("GET", "/")
+        expect(status2 == 200 and body2 == b"hello 2\n", f"second GET / {status2} {body2!r}")
+        status3, _, _ = request("GET", "/missing")
+        expect(status3 == 404, f"missing route status {status3}")
+        status4, headers4, _ = request("POST", "/")
+        expect(status4 == 405 and "GET" in headers4.get("Allow", ""), f"405 behavior {status4} {headers4}")
+        rc, _, err = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"SIGTERM exit code {rc}, stderr={err!r}")
+
+
+def scenario_notes(binary):
+    with Server(binary) as srv:
+        status, headers, body = request("GET", "/notes")
+        expect(status == 200 and body == b"[]", f"empty notes {status} {body!r}")
+        status, headers, body = request("POST", "/notes", {"Content-Type": "application/json"}, b'{"text":"alpha"}')
+        expect(status == 201, f"create status {status} {body!r}")
+        made = json.loads(body)
+        expect(made == {"id": 1, "text": "alpha"}, f"create body {made!r}")
+        status, _, body = request("POST", "/notes", {"Content-Type": "application/json"}, b'{"text":"beta"}')
+        expect(status == 201, f"second create {status}")
+        status, _, body = request("GET", "/notes/1")
+        expect(status == 200 and json.loads(body)["text"] == "alpha", f"get note {status} {body!r}")
+        status, _, _ = request("GET", "/notes/99")
+        expect(status == 404, f"missing note {status}")
+        status, _, body = request("PUT", "/notes/1", {"Content-Type": "application/json"}, b'{"text":"changed"}')
+        expect(status == 200 and json.loads(body)["text"] == "changed", f"update {status} {body!r}")
+        status, _, _ = request("DELETE", "/notes/1")
+        expect(status == 204, f"delete {status}")
+        status, _, _ = request("GET", "/notes/1")
+        expect(status == 404, f"deleted note still present {status}")
+        status, _, _ = request("POST", "/notes", {"Content-Type": "application/json"}, b"not-json")
+        expect(status == 422, f"bad json status {status}")
+        status, headers, _ = request("PATCH", "/notes")
+        expect(status == 405 and "GET" in headers.get("Allow", ""), f"notes 405 {status} {headers}")
+        rc, _, err = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"notes SIGTERM rc {rc} {err!r}")
+
+
+def scenario_auth(binary):
+    with Server(binary) as srv:
+        status, headers, body = request("GET", "/secret")
+        expect(status == 401 and body == b"unauthorized\n", f"missing token {status} {body!r}")
+        expect(headers.get("WWW-Authenticate") == "Bearer", f"auth header {headers}")
+        status, _, _ = request("GET", "/secret", {"Authorization": "Bearer wrong"})
+        expect(status == 401, f"wrong token {status}")
+        status, headers, body = request("GET", "/secret", {"Authorization": "Bearer letmein"})
+        expect(status == 200 and b"classified" in body, f"valid token {status} {body!r}")
+        expect(headers.get("Content-Type") == "application/json", f"json type {headers}")
+        status, _, _ = request("GET", "/elsewhere")
+        expect(status == 401, f"unauthed unknown route {status}")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"auth SIGTERM rc {rc}")
+
+
+def main():
+    hello = build("example.hello.main", "hello")
+    scenario_hello(hello)
+    print("system: hello ok")
+    notes = build("example.notes.main", "notes")
+    scenario_notes(notes)
+    print("system: notes ok")
+    auth = build("example.auth.main", "auth")
+    scenario_auth(auth)
+    print("system: auth ok")
+    scenario_wire_limits(hello)
+    print("system: wire limits ok")
+    scenario_drain(hello)
+    print("system: drain ok")
+    scenario_concurrent(hello)
+    print("system: concurrency ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,54 @@
+namespace dracula
+
+@timeout(ms: 5000)
+test "JSON errors, repeated headers and 204 reach the wire" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let json_ok = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move json_ok)
+                send_text(json_ok, "POST /json-echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 18\r\n\r\n{\"text\":\"payload\"}")?
+                let ok_text = recv_to_eof(json_ok)?
+                assert ok_text.contains("HTTP/1.1 200 OK")
+                assert ok_text.ends_with("text=payload\n")
+
+                let json_bad = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move json_bad)
+                send_text(json_bad, "POST /json-echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 4\r\n\r\nnope")?
+                let bad_text = recv_to_eof(json_bad)?
+                assert bad_text.contains("HTTP/1.1 422 Unprocessable Content")
+
+                let headers_fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move headers_fd)
+                send_text(headers_fd, "GET /headers HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+                let headers_text = recv_to_eof(headers_fd)?
+                assert headers_text.contains("X-One: 1")
+                assert headers_text.contains("Set-Cookie: a=1")
+                assert headers_text.contains("Set-Cookie: b=2")
+
+                let empty_fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move empty_fd)
+                send_text(empty_fd, "GET /empty HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+                let empty_text = recv_to_eof(empty_fd)?
+                assert empty_text.contains("HTTP/1.1 204 No Content")
+                assert empty_text.ends_with("\r\n\r\n")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}

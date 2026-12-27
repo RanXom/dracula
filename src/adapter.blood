@@ -1,0 +1,20 @@
+/// `pkg/http` handler adapter that drives a Dracula `App` over the low-level
+/// HTTP/1.1 shell.
+namespace dracula
+
+/// Adapts an `App<S>` to `pkg/http`'s pure `Handler` trait.
+struct Adapter<S> {
+    priv app: App<S>,
+}
+
+impl<S: std.Portable> http.Handler for Adapter<S> {
+    fn check_head(mut h: Self, _head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool {
+        true
+    }
+
+    fn handle(mut h: Self, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let response = h.app.respond(req, rx)
+        let mode: http.BodyMode = if req.head.method is .Head { .HeadOnly } else { .Full }
+        http.write_response(mut tx, move response, date, close, mode)
+    }
+}
