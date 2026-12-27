@@ -57,6 +57,7 @@ fn get_note(mut c: dracula.Ctx<NotesState>) {
     c.wrap(try get_inner(mut c))
 }
 
+@derive(Copy)
 enum UpdateError {
     BadJson,
     Missing,

@@ -1,6 +1,7 @@
 /// Smallest Dracula server: one route, shared counter, graceful shutdown.
 namespace example.hello
 
+@derive(Copy)
 struct State {
     hits: u64,
 }

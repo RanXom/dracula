@@ -12,4 +12,5 @@ blood check .
 blood test .
 if [ "${1:-}" = "--full" ]; then
     blood lint .
+    python3 tests/system/run.py
 fi
