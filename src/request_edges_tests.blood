@@ -85,3 +85,16 @@ test "body_json fails with BadJson on an empty body" {
     assert res.status() == 422
     assert res.text() == "Unprocessable Content\n"
 }
+priv fn query_nul(mut c: Ctx<E>) {
+    let value = c.query("x") ?? ""
+    let first: u8 = if value.len() > 0 { value.byte(0) } else { 255u8 }
+    c.text(200, "len=${value.len()} byte=$first\n")
+}
+
+test "percent-decoded NUL bytes are preserved in query values" {
+    let app = App.new(E {})
+    defer App.close(move app)
+    app.get("/q", query_nul)
+    let res = app.call(.Get, "/q?x=%00")?
+    assert res.text() == "len=1 byte=0\n"
+}
