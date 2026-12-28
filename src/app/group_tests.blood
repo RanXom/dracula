@@ -1,0 +1,368 @@
+namespace dracula
+
+priv struct GState {
+    events: Vec<str>,
+    handler_calls: u64,
+}
+
+priv fn gt_record(mut c: Ctx<GState>, name: str) {
+    std.sync.Shared.with_mutex(c.state, { mut s => s.events.push(name.clone()) })
+}
+
+priv fn gt_handler(mut c: Ctx<GState>) {
+    gt_record(mut c, "handler")
+    std.sync.Shared.with_mutex(c.state, { mut s => s.handler_calls += 1 })
+    c.text(200, "ok ${c.pattern()}\n")
+}
+
+priv fn gt_silent(mut c: Ctx<GState>) {
+    let _ = c
+}
+
+priv fn gt_global_mw(mut c: Ctx<GState>, move next: Next<GState>) {
+    gt_record(mut c, "global-in")
+    next.run(mut c)
+    gt_record(mut c, "global-out")
+}
+
+priv fn gt_group_mw(mut c: Ctx<GState>, move next: Next<GState>) {
+    gt_record(mut c, "group-in")
+    next.run(mut c)
+    gt_record(mut c, "group-out")
+}
+
+priv fn gt_route_mw(mut c: Ctx<GState>, move next: Next<GState>) {
+    gt_record(mut c, "route-in")
+    next.run(mut c)
+    gt_record(mut c, "route-out")
+}
+
+priv fn gt_route_block(mut c: Ctx<GState>, move next: Next<GState>) {
+    if c.header("X-Block") is .Some(_) {
+        c.text(403, "blocked\n")
+    } else {
+        next.run(mut c)
+    }
+}
+
+priv fn gt_noop(mut c: Ctx<GState>, move next: Next<GState>) {
+    next.run(mut c)
+}
+
+priv fn gt_app_404(mut c: Ctx<GState>) {
+    c.text(404, "app-missing ${c.path()}\n")
+}
+
+priv fn gt_app_405(mut c: Ctx<GState>) {
+    let allow = c.allow()
+    c.text(405, "app-method $allow\n")
+}
+
+priv fn gt_app_error(mut c: Ctx<GState>) {
+    c.text(500, "app-error\n")
+}
+
+priv fn gt_api_404(mut c: Ctx<GState>) {
+    c.text(404, "api-missing\n")
+}
+
+priv fn gt_api_405(mut c: Ctx<GState>) {
+    let allow = c.allow()
+    c.text(405, "api-method $allow\n")
+}
+
+priv fn gt_api_error(mut c: Ctx<GState>) {
+    c.text(500, "api-error\n")
+}
+
+priv fn gt_admin_404(mut c: Ctx<GState>) {
+    c.text(404, "admin-missing\n")
+}
+
+priv fn gt_admin_405(mut c: Ctx<GState>) {
+    c.text(405, "admin-method\n")
+}
+
+priv fn gt_admin_error(mut c: Ctx<GState>) {
+    c.text(500, "admin-error\n")
+}
+
+test "group prefixes routes and preserves full patterns" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.group("/api", { mut g => {
+        g.get("/", gt_handler)
+        g.get("/notes/{id}", gt_handler)
+        g.post("/notes", gt_handler)
+    }})
+    let root = app.call(.Get, "/api")?
+    assert root.status() == 200
+    assert root.text() == "ok /api\n"
+    let item = app.call(.Get, "/api/notes/7")?
+    assert item.status() == 200
+    assert item.text() == "ok /api/notes/{id}\n"
+    let created = app.call(.Post, "/api/notes")?
+    assert created.text() == "ok /api/notes\n"
+    let wrong = app.call(.Get, "/api/notes")?
+    assert wrong.status() == 405
+    assert (wrong.header("Allow") ?? "").contains("POST")
+    assert (app.call(.Get, "/api/missing")?).status() == 404
+    assert (app.call(.Get, "/api/notes/7/extra")?).status() == 404
+}
+
+test "group prefixes normalize trailing slashes and root groups" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.group("/api/", { mut g => {
+        g.get("/", gt_handler)
+        g.get("/x", gt_handler)
+    }})
+    app.group("/", { mut g => {
+        g.get("/root", gt_handler)
+    }})
+    assert (app.call(.Get, "/api")?).text() == "ok /api\n"
+    assert (app.call(.Get, "/api/x")?).text() == "ok /api/x\n"
+    assert (app.call(.Get, "/root")?).text() == "ok /root\n"
+}
+
+test "global group and route middleware run in onion order" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.use(gt_global_mw)
+    app.group("/api", { mut g => {
+        g.use(gt_group_mw)
+        g.get("/secret", gt_handler)
+    }})
+    assert app.use_route(.Get, "/api/secret", gt_route_mw)
+    let res = app.call(.Get, "/api/secret")?
+    assert res.status() == 200
+    assert res.text() == "ok /api/secret\n"
+    let events = std.sync.Shared.with_mutex(app.state, { s => s.events.clone() })
+    assert events.len() == 7
+    assert events[0] == "global-in"
+    assert events[1] == "group-in"
+    assert events[2] == "route-in"
+    assert events[3] == "handler"
+    assert events[4] == "route-out"
+    assert events[5] == "group-out"
+    assert events[6] == "global-out"
+}
+
+test "group middleware wraps unmatched paths under its prefix" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.group("/api", { mut g => {
+        g.use(gt_group_mw)
+        g.get("/x", gt_handler)
+    }})
+    let missing = app.call(.Get, "/api/missing")?
+    assert missing.status() == 404
+    assert missing.text() == "Not Found\n"
+    let events = std.sync.Shared.with_mutex(app.state, { s => s.events.clone() })
+    assert events.len() == 2
+    assert events[0] == "group-in"
+    assert events[1] == "group-out"
+    let outside = app.call(.Get, "/other")?
+    assert outside.status() == 404
+    let after = std.sync.Shared.with_mutex(app.state, { s => s.events.clone() })
+    assert after.len() == 2
+}
+
+test "route middleware can short-circuit without running the handler" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.get("/block", gt_handler)
+    assert app.use_route(.Get, "/block", gt_route_block)
+    assert !app.use_route(.Post, "/block", gt_route_block)
+    let blocked = app.call(.Get, "/block", "X-Block: yes\r\n")?
+    assert blocked.status() == 403
+    assert blocked.text() == "blocked\n"
+    let calls = std.sync.Shared.with_mutex(app.state, { s => s.handler_calls })
+    assert calls == 0
+    let allowed = app.call(.Get, "/block")?
+    assert allowed.status() == 200
+    let calls_after = std.sync.Shared.with_mutex(app.state, { s => s.handler_calls })
+    assert calls_after == 1
+}
+
+test "group middleware cap is eight and names the group" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.group("/api", { mut g => {
+        for _ in 0..9 {
+            g.use(gt_noop)
+        }
+        g.get("/x", gt_handler)
+    }})
+    let result: Result<(), BuildError> = try app.finish()
+    match result {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err == BuildError.TooManyGroupMiddleware { group: "/api", max: 8 }
+            assert err.message() == "group '/api' accepts at most 8 middleware functions"
+        },
+    }
+}
+
+test "route middleware cap is eight and names method and pattern" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.get("/x", gt_handler)
+    for _ in 0..9 {
+        let _ = app.use_route(.Get, "/x", gt_noop)
+    }
+    let result: Result<(), BuildError> = try app.finish()
+    match result {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err == BuildError.TooManyRouteMiddleware { route: "GET /x", max: 8 }
+            assert err.message() == "route GET /x accepts at most 8 middleware functions"
+        },
+    }
+}
+
+test "global group and route chains can fill all thirty-two slots" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    for _ in 0..16 {
+        app.use(gt_noop)
+    }
+    app.group("/api", { mut g => {
+        for _ in 0..8 {
+            g.use(gt_noop)
+        }
+        g.get("/x", gt_handler)
+    }})
+    for _ in 0..8 {
+        let _ = app.use_route(.Get, "/api/x", gt_noop)
+    }
+    let built: Result<(), BuildError> = try app.finish()
+    assert built is .Ok(_)
+    let res = app.call(.Get, "/api/x")?
+    assert res.status() == 200
+}
+
+test "custom app handlers override 404, 405 and 500 bodies" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.not_found(gt_app_404)
+    app.method_not_allowed(gt_app_405)
+    app.error(gt_app_error)
+    app.get("/ok", gt_handler)
+    app.post("/only", gt_handler)
+    app.get("/silent", gt_silent)
+    let ok = app.call(.Get, "/ok")?
+    assert ok.status() == 200
+    let missing = app.call(.Get, "/missing")?
+    assert missing.status() == 404
+    assert missing.text() == "app-missing /missing\n"
+    let wrong = app.call(.Get, "/only")?
+    assert wrong.status() == 405
+    assert wrong.text() == "app-method POST\n"
+    assert (wrong.header("Allow") ?? "").contains("POST")
+    let silent = app.call(.Get, "/silent")?
+    assert silent.status() == 500
+    assert silent.text() == "app-error\n"
+}
+
+test "group handlers win by longest prefix and fall back to app handlers" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.not_found(gt_app_404)
+    app.method_not_allowed(gt_app_405)
+    app.error(gt_app_error)
+    app.get("/flat-silent", gt_silent)
+    app.group("/api", { mut g => {
+        g.not_found(gt_api_404)
+        g.method_not_allowed(gt_api_405)
+        g.error(gt_api_error)
+        g.get("/ok", gt_handler)
+        g.post("/only", gt_handler)
+        g.get("/silent", gt_silent)
+    }})
+    app.group("/api/admin", { mut g => {
+        g.not_found(gt_admin_404)
+        g.method_not_allowed(gt_admin_405)
+        g.error(gt_admin_error)
+        g.get("/page", gt_handler)
+        g.get("/silent", gt_silent)
+    }})
+    assert (app.call(.Get, "/missing")?).text() == "app-missing /missing\n"
+    assert (app.call(.Get, "/api/missing")?).text() == "api-missing\n"
+    assert (app.call(.Get, "/api/admin/missing")?).text() == "admin-missing\n"
+    let api_wrong = app.call(.Get, "/api/only")?
+    assert api_wrong.status() == 405
+    assert api_wrong.text() == "api-method POST\n"
+    assert (app.call(.Post, "/api/admin/page")?).text() == "admin-method\n"
+    assert (app.call(.Get, "/api/silent")?).text() == "api-error\n"
+    assert (app.call(.Get, "/api/admin/silent")?).text() == "admin-error\n"
+    assert (app.call(.Get, "/flat-silent")?).text() == "app-error\n"
+}
+
+test "group conflicts report group method pattern and conflicting route" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.group("/api", { mut g => {
+        g.post("/notes", gt_handler)
+        g.post("/notes", gt_handler)
+    }})
+    let result: Result<(), BuildError> = try app.finish()
+    match result {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            let msg = err.message()
+            assert msg.contains("group '/api'")
+            assert msg.contains("POST")
+            assert msg.contains("/api/notes")
+            assert msg.contains("conflicts with POST /api/notes")
+        },
+    }
+}
+
+test "group parameter conflicts report group and both patterns" {
+    let app = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move app)
+    app.group("/api", { mut g => {
+        g.get("/users/{id}", gt_handler)
+        g.get("/users/{name}", gt_handler)
+    }})
+    let result: Result<(), BuildError> = try app.finish()
+    match result {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            let msg = err.message()
+            assert msg.contains("group '/api'")
+            assert msg.contains("/api/users/{id}")
+            assert msg.contains("/api/users/{name}")
+        },
+    }
+}
+
+test "invalid group patterns and prefixes fail with group context" {
+    let first = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move first)
+    first.group("/api", { mut g => {
+        g.get("bad", gt_handler)
+    }})
+    let bad_pattern: Result<(), BuildError> = try first.finish()
+    match bad_pattern {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            let msg = err.message()
+            assert msg.contains("group '/api'")
+            assert msg.contains("pattern 'bad'")
+        },
+    }
+    let second = App.new(GState { events: [], handler_calls: 0 })
+    defer App.close(move second)
+    second.group("api", { mut g => {
+        g.get("/x", gt_handler)
+    }})
+    let bad_prefix: Result<(), BuildError> = try second.finish()
+    match bad_prefix {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err.message() == "invalid group prefix 'api': must start with /"
+        },
+    }
+}

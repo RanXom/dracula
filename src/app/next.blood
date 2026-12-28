@@ -2,9 +2,18 @@
 /// never allocates and middleware depth stays bounded.
 namespace dracula
 
-/// Maximum number of middleware functions in one app chain. Exceeding it fails at build time
+/// Maximum number of global middleware functions in one app. Exceeding it fails at build time
 /// with `BuildError.TooManyMiddleware`.
 pub const MAX_MIDDLEWARE: u64 = 16
+
+/// Maximum number of group-scoped middleware functions on one group.
+pub const MAX_GROUP_MIDDLEWARE: u64 = 8
+
+/// Maximum number of route-scoped middleware functions on one route.
+pub const MAX_ROUTE_MIDDLEWARE: u64 = 8
+
+/// Maximum effective middleware chain: 16 global + 8 group + 8 route.
+pub const MAX_CHAIN_MIDDLEWARE: u64 = 32
 
 /// Holds the remaining middleware functions and the final route handler. Middleware receive it
 /// by value and advance the chain with `run`.
@@ -13,7 +22,7 @@ pub const MAX_MIDDLEWARE: u64 = 16
 /// not allocate, and its chain depth is bounded by `MAX_MIDDLEWARE`.
 @derive(Copy)
 pub struct Next<S> {
-    priv mws: [fn(mut Ctx<S>, move Next<S>); 16],
+    priv mws: [fn(mut Ctx<S>, move Next<S>); 32],
     priv count: u64,
     priv at: u64,
     priv handler: fn(mut Ctx<S>),

@@ -1,0 +1,93 @@
+/// Named route records and reverse URL lookup for links and redirects.
+namespace dracula
+
+priv struct NamedRoute {
+    name: str,
+    pattern: str,
+}
+
+priv fn push_encoded_param(mut out: str, value: str, allow_slash: bool) {
+    let hex: str = "0123456789ABCDEF"
+    for i in 0..value.len() {
+        let b: u8 = value.byte(i)
+        let unreserved: bool = (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == '-' || b == '.' || b == '_' || b == '~'
+        if unreserved || (allow_slash && b == '/') {
+            out.push(value[i..i + 1])
+        } else {
+            let hi: u64 = (b >> 4).to_u64()
+            let lo: u64 = (b & 15u8).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+    }
+}
+
+priv fn fill_pattern(pattern: str, params: [str]) -> Option<str> {
+    let out: str = std.text.with_capacity(pattern.len() + 16)
+    let used: u64 = 0
+    let i: u64 = 0
+    let len: u64 = pattern.len()
+    while i < len {
+        let b: u8 = pattern.byte(i)
+        if b == '{' {
+            let j: u64 = i + 1
+            while j < len && pattern.byte(j) != '}' {
+                j += 1
+            }
+            if j >= len {
+                return .None
+            }
+            if used >= params.len() {
+                return .None
+            }
+            push_encoded_param(mut out, params[used], false)
+            used += 1
+            i = j + 1
+            continue
+        }
+        if b == '*' {
+            let j: u64 = i + 1
+            while j < len && pattern.byte(j) != '/' {
+                j += 1
+            }
+            if j == i + 1 {
+                out.push("*")
+                i += 1
+                continue
+            }
+            if used >= params.len() {
+                return .None
+            }
+            push_encoded_param(mut out, params[used], true)
+            used += 1
+            i = j
+            continue
+        }
+        let start: u64 = i
+        while i < len && pattern.byte(i) != '{' && pattern.byte(i) != '*' {
+            i += 1
+        }
+        out.push(pattern[start..i])
+    }
+    if used != params.len() {
+        return .None
+    }
+    .Some(out)
+}
+
+/// Reverses a named route into a path, percent-encoding each parameter. `params` fills
+/// `{name}` and `*rest` captures in pattern order; the count must match exactly.
+///
+/// Returns `None` for an unknown name, mismatched capture count, or invalid pattern.
+pub fn App.url<S: std.Portable>(a: App<S>, name: str, params: [str]) -> Option<str> {
+    for entry in a.names {
+        if entry.name == name {
+            return fill_pattern(entry.pattern, params)
+        }
+    }
+    .None
+}
