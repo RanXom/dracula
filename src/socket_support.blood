@@ -74,6 +74,15 @@ priv fn fixture_header_text(mut c: Ctx<FixtureState>) {
     c.text(200, "h=$value\n")
 }
 
+priv fn fixture_bad_status(mut c: Ctx<FixtureState>) {
+    c.text(999, "weird\n")
+}
+
+priv fn fixture_bad_header(mut c: Ctx<FixtureState>) {
+    let ok = c.set_header("X-Bad\r\nInjected", "1")
+    c.text(200, "header=$ok\n")
+}
+
 priv fn fixture_big(mut c: Ctx<FixtureState>) {
     let body: str = std.text.with_capacity(300_000)
     for _ in 0..300_000 {
@@ -95,6 +104,8 @@ priv fn build_fixture_app() -> App<FixtureState> {
     app.post("/text-or-none", fixture_text_none)
     app.get("/binary", fixture_binary)
     app.get("/header-bin", fixture_header_text)
+    app.get("/bad-status", fixture_bad_status)
+    app.get("/bad-header", fixture_bad_header)
     app
 }
 
