@@ -422,3 +422,38 @@ test "chunked bodies over the body cap are refused" {
         }
     }
 }
+
+@timeout(ms: 5000)
+test "an aborted partial request leaves the server healthy" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let first = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move first)
+                send_text(first, "GET /hello HTTP/1.1\r\nHost: x\r\n")?
+                let second = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move second)
+                send_text(second, "GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+                let text = recv_to_eof(second)?
+                assert text.contains("200 OK")
+                assert text.ends_with("hello socket\n")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
