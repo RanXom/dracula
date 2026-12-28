@@ -38,3 +38,64 @@ test "Connection: close is honored and ambiguous framing is refused" {
         }
     }
 }
+
+@timeout(ms: 5000)
+test "invalid UTF-8 bodies and headers stay bounded and binary responses stay exact" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let tok = std.tasks.scope_token()
+            let child_tok: std.tasks.CancelToken = tok
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let body_fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move body_fd)
+                let request = std.bytes.Bytes.with_capacity(128)
+                request.push_str("POST /text-or-none HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 2\r\n\r\n")
+                request.push_byte(0xFFu8)
+                request.push_byte(0xFEu8)
+                send_bytes(body_fd, request)?
+                let body_text_reply = recv_to_eof(body_fd)?
+                assert body_text_reply.contains("200 OK")
+                assert body_text_reply.ends_with("none\n")
+
+                let header_fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move header_fd)
+                let hreq = std.bytes.Bytes.with_capacity(128)
+                hreq.push_str("GET /header-bin HTTP/1.1\r\nHost: x\r\nX-Bin: ")
+                hreq.push_byte(0xFFu8)
+                hreq.push_str("\r\nConnection: close\r\n\r\n")
+                send_bytes(header_fd, hreq)?
+                let header_reply = recv_to_eof(header_fd)?
+                assert header_reply.contains("200 OK")
+                assert header_reply.ends_with("h=none\n")
+
+                let bin_fd = connect_fixture(port)?
+                defer std.sys.Net.close_quiet(move bin_fd)
+                send_text(bin_fd, "GET /binary HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+                let raw = recv_bytes_to_eof(bin_fd)?
+                let raw_bytes: [u8] = raw.view_of()
+                let n = raw_bytes.len
+                assert n >= 3
+                assert raw_bytes[n - 3] == 0u8
+                assert raw_bytes[n - 2] == 255u8
+                assert raw_bytes[n - 1] == 65u8
+                let head = std.text.from_utf8_lossy(raw_bytes[0..n - 3])
+                assert head.contains("Content-Length: 3")
+                assert head.contains("Content-Type: application/octet-stream")
+                std.tasks.CancelToken.cancel(child_tok)
+            }
+            let outcome: str = try {
+                serve_on(listener, build_fixture_app(), Config { max_body: 1024 })?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join(move worker)
+            joined?
+            assert outcome == "ok"
+        }
+    }
+}
