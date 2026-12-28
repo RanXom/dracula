@@ -153,6 +153,47 @@ def scenario_concurrent(binary):
         print(f"system: {workers * per_worker} keep-alive requests ok, rss={rss_kb} KiB")
 
 
+def scenario_connection_cap(binary):
+    with Server(binary) as srv:
+        first = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+        first.settimeout(3.0)
+        first.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        got = b""
+        while b"capped\n" not in got:
+            chunk = first.recv(4096)
+            expect(chunk, "first connection closed early")
+            got += chunk
+        second = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+        second.settimeout(0.5)
+        second.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        try:
+            early = second.recv(4096)
+        except socket.timeout:
+            early = b""
+        expect(early == b"", f"second connection answered while at the cap: {early[:60]!r}")
+        second.close()
+        first.close()
+        time.sleep(0.15)
+        third = socket.create_connection(("127.0.0.1", PORT), timeout=3.0)
+        third.settimeout(3.0)
+        third.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        got2 = b""
+        while True:
+            try:
+                chunk = third.recv(4096)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            got2 += chunk
+            if b"capped\n" in got2:
+                break
+        third.close()
+        expect(b"200 OK" in got2 and got2.endswith(b"capped\n"), f"third connection after slot release: {got2[:120]!r}")
+        rc, _, _ = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"capped SIGTERM rc {rc}")
+
+
 def scenario_startup_and_restart(binary):
     blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -331,6 +372,9 @@ def main():
     print("system: expect and head ok")
     scenario_startup_and_restart(hello)
     print("system: startup and restart ok")
+    capped = build("example.capped.main", "capped")
+    scenario_connection_cap(capped)
+    print("system: connection cap ok")
     return 0
 
 
