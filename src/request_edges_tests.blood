@@ -123,3 +123,17 @@ test "empty query names always return none" {
     let res = app.call(.Get, "/q?=x&a=1")?
     assert res.text() == "value=none\n"
 }
+priv fn query_delims(mut c: Ctx<E>) {
+    let a = c.query("a") ?? "-"
+    let b = c.query("b") ?? "-"
+    let c2 = c.query("c") ?? "-"
+    c.text(200, "a=$a b=$b c=$c2\n")
+}
+
+test "encoded delimiters stay inside query values" {
+    let app = App.new(E {})
+    defer App.close(move app)
+    app.get("/q", query_delims)
+    let res = app.call(.Get, "/q?a=x%26y&b=x%3Dy&c=x%2By")?
+    assert res.text() == "a=x&y b=x=y c=x+y\n"
+}
