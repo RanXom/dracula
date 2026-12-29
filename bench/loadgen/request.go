@@ -102,11 +102,11 @@ func ReadResponse(r *bufio.Reader) (ResponseHead, error) {
 	}
 	parts := strings.SplitN(strings.TrimRight(line, "\r\n"), " ", 3)
 	if len(parts) < 2 {
-		return ResponseHead{}, fmt.Errorf("malformed status line %q", line)
+		return ResponseHead{}, protocolError{msg: fmt.Sprintf("malformed status line %q", line)}
 	}
 	status, err := strconv.Atoi(parts[1])
 	if err != nil {
-		return ResponseHead{}, fmt.Errorf("malformed status %q", parts[1])
+		return ResponseHead{}, protocolError{msg: fmt.Sprintf("malformed status %q", parts[1])}
 	}
 	head := ResponseHead{Proto: parts[0], Status: status, ContentLength: -1}
 	for {
@@ -127,7 +127,7 @@ func ReadResponse(r *bufio.Reader) (ResponseHead, error) {
 		case "content-length":
 			n, err := strconv.ParseInt(v, 10, 64)
 			if err != nil || n < 0 {
-				return ResponseHead{}, fmt.Errorf("bad content-length %q", v)
+				return ResponseHead{}, protocolError{msg: fmt.Sprintf("bad content-length %q", v)}
 			}
 			head.ContentLength = n
 		case "transfer-encoding":
@@ -169,7 +169,7 @@ func readChunked(r *bufio.Reader) error {
 		sizeText := strings.TrimSpace(strings.SplitN(line, ";", 2)[0])
 		size, err := strconv.ParseInt(sizeText, 16, 64)
 		if err != nil || size < 0 {
-			return fmt.Errorf("bad chunk size %q", sizeText)
+			return protocolError{msg: fmt.Sprintf("bad chunk size %q", sizeText)}
 		}
 		if size == 0 {
 			for {
@@ -190,7 +190,7 @@ func readChunked(r *bufio.Reader) error {
 			return err
 		}
 		if crlf != "\r\n" && crlf != "\n" {
-			return fmt.Errorf("missing chunk terminator")
+			return protocolError{msg: "missing chunk terminator"}
 		}
 	}
 }
