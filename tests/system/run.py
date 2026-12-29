@@ -260,6 +260,14 @@ def scenario_expect_and_head(binary):
         expect(rc == 0, f"expect/head SIGTERM rc {rc}")
 
 
+def scenario_sigint(binary):
+    with Server(binary) as srv:
+        status, _, body = request("GET", "/")
+        expect(status == 200 and b"hello 1" in body, f"sigint precheck {status} {body!r}")
+        rc, _, err = srv.stop(signal.SIGINT)
+        expect(rc == 0, f"SIGINT exit code {rc}, stderr={err!r}")
+
+
 def scenario_drain(binary):
     srv = Server(binary)
     srv.__enter__()
@@ -391,6 +399,8 @@ def main():
     print("system: connection cap ok")
     scenario_body_limits(notes)
     print("system: body limits ok")
+    scenario_sigint(hello)
+    print("system: sigint ok")
     return 0
 
 
