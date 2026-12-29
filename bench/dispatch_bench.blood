@@ -90,3 +90,26 @@ pub fn bench_dispatch_not_found(mut b: std.perf.Bencher) -> u64 {
     app.get("/ok", ok_handler)
     run_plain_dispatch(mut b, move app, "GET /missing HTTP/1.1\r\nHost: x\r\n\r\n")
 }
+priv fn query_handler(mut c: dracula.Ctx<()>) {
+    let a = c.query("a") ?? ""
+    let page = c.query_u64("page") ?? 0
+    c.text(200, "a=$a page=$page\n")
+}
+
+/// Dispatch of a route reading two query parameters.
+pub fn bench_dispatch_query(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/search", query_handler)
+    run_plain_dispatch(mut b, move app, "GET /search?a=hello+world&page=42 HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+priv fn header_handler(mut c: dracula.Ctx<()>) {
+    let tag = c.header("X-Tag") ?? "none"
+    c.text(200, "tag=$tag\n")
+}
+
+/// Dispatch of a route reading one request header.
+pub fn bench_dispatch_header(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/tag", header_handler)
+    run_plain_dispatch(mut b, move app, "GET /tag HTTP/1.1\r\nHost: x\r\nX-Tag: blue\r\n\r\n")
+}
