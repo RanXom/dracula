@@ -1,0 +1,74 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+func TestPercentilesNearestRank(t *testing.T) {
+	precise := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	if got := percentile(precise, 50); got != 5 {
+		t.Fatalf("p50 = %d", got)
+	}
+	if got := percentile(precise, 90); got != 9 {
+		t.Fatalf("p90 = %d", got)
+	}
+	if got := percentile(precise, 99); got != 10 {
+		t.Fatalf("p99 = %d", got)
+	}
+	if got := percentile(nil, 50); got != 0 {
+		t.Fatalf("empty percentile = %d", got)
+	}
+	if got := percentile([]int64{7}, 99.9); got != 7 {
+		t.Fatalf("single percentile = %d", got)
+	}
+}
+
+func TestRecorderSummary(t *testing.T) {
+	r := NewRecorder()
+	start := time.Unix(100, 0)
+	r.Start(start)
+	for i := 0; i < 100; i++ {
+		status := 200
+		if i == 99 {
+			status = 500
+		}
+		r.Record(start, start.Add(time.Duration(i+1)*time.Millisecond), status, ErrNone, 10)
+	}
+	r.Record(start, start.Add(50*time.Millisecond), 0, ErrTimeout, 0)
+	r.Stop(start.Add(2 * time.Second))
+	s := r.Summarize()
+	if s.Requests != 101 || s.Goodput != 99 || s.Errors != 2 {
+		t.Fatalf("counts = %+v", s)
+	}
+	if s.ErrorClasses["timeout"] != 1 || s.ErrorClasses["http_5xx"] != 1 {
+		t.Fatalf("error classes = %v", s.ErrorClasses)
+	}
+	if s.StatusCodes[200] != 99 || s.StatusCodes[500] != 1 {
+		t.Fatalf("status codes = %v", s.StatusCodes)
+	}
+	if s.RPS < 50 || s.RPS > 51 {
+		t.Fatalf("rps = %v", s.RPS)
+	}
+	if s.P50Ns != 50*int64(time.Millisecond) {
+		t.Fatalf("p50 = %d", s.P50Ns)
+	}
+	data, err := s.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+}
+
+func TestSummaryMerge(t *testing.T) {
+	a := Summary{Requests: 2, Goodput: 2, StatusCodes: map[int]int{200: 2}, ErrorClasses: map[string]int{}}
+	b := Summary{Requests: 1, Goodput: 0, Errors: 1, StatusCodes: map[int]int{500: 1}, ErrorClasses: map[string]int{"http_5xx": 1}}
+	got := a.Merge(b)
+	if got.Requests != 3 || got.Goodput != 2 || got.Errors != 1 || got.StatusCodes[200] != 2 || got.StatusCodes[500] != 1 {
+		t.Fatalf("merge = %+v", got)
+	}
+}
