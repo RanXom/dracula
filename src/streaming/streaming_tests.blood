@@ -1,0 +1,130 @@
+namespace dracula
+
+priv layer StreamEchoEx: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/ping", 0u32)?
+        b.add(.Get, "/chunks", 1u32)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        match req.route_id() {
+            0u32 => http.Outcome.Reply(http.Response.text(200u16, "pong\n")),
+            1u32 => {
+                let head: http.ResponseHead = (try http.ResponseHead.ok().with_content_type("text/plain")).ok() ?? http.ResponseHead.ok()
+                http.Outcome.Pull { head: move head, flight: http.FlightId.new(1u64) }
+            },
+            _ => http.Outcome.Reply(http.Response.status(404u16)),
+        }
+    }
+
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        out.push_str("one")
+        out.push_str("two")
+        http.PullStep.Done
+    }
+}
+
+priv layer StreamConflictEx: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/same", 0u32)?
+        b.add(.Get, "/same", 1u32)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(http.Response.status(200u16))
+    }
+}
+
+test "sse_config maps bounded defaults and overrides" {
+    let defaults = sse_config()
+    assert defaults.max_queue_bytes == 262_144u64
+    assert defaults.heartbeat_ms == 15_000u64
+    assert defaults.write_timeout_ms == 30_000u64
+    let custom = sse_config(1024u64, 250u64, 3000u64)
+    assert custom.max_queue_bytes == 1024u64
+    assert custom.heartbeat_ms == 250u64
+    assert custom.write_timeout_ms == 3000u64
+}
+
+test "sse_retry formats a retry control line" {
+    assert sse_retry(3000u64) == "retry: 3000\n\n"
+    assert sse_retry(0u64) == "retry: 0\n\n"
+}
+
+test "call_streaming returns reply and pull responses in memory" {
+    provide { StreamEchoEx } {
+        let ping = call_streaming(http.TestReq.get("/ping"))?
+        assert ping.status == 200u16
+        assert ping.body_text()? == "pong\n"
+        let chunks = call_streaming(http.TestReq.get("/chunks"))?
+        assert chunks.status == 200u16
+        assert chunks.body_text()? == "onetwo"
+    }
+}
+
+test "call_streaming maps route conflicts to BuildError" {
+    provide { StreamConflictEx } {
+        let message: str = try {
+            let _ = call_streaming(http.TestReq.get("/same"))?
+            ""
+        } catch {
+            BuildError.RouteConflict { message } => message,
+            _ => "other build error",
+        }
+        assert message.contains("duplicate route GET /same")
+    }
+}
+
+@timeout(ms: 5000)
+test "serve_streaming_on reports route conflicts before serving" {
+    provide {
+        StreamConflictEx,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        http.Ticker.None,
+        http.SseHub.None,
+        http.WorkerLane.None,
+        http.PipeLane.None,
+    } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let outcome: str = try {
+            serve_streaming_on(listener, Config { max_body: 1024 })?;
+            "served"
+        } catch {
+            BuildError.RouteConflict { message } => message,
+            std.sys.IoError { .. } => "io error",
+            _ => "other error",
+        }
+        assert outcome.contains("duplicate route GET /same")
+    }
+}
+
+@timeout(ms: 5000)
+test "serve_streaming reports route conflicts before binding" {
+    provide {
+        StreamConflictEx,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Signals.Test,
+        http.Ticker.None,
+        http.SseHub.None,
+        http.WorkerLane.None,
+        http.PipeLane.None,
+    } {
+        let busy = http.listen(0)?
+        defer std.sys.Net.close_quiet(move busy)
+        let port = std.sys.Net.local_port(busy)?
+        let outcome: str = try {
+            serve_streaming(Config { port })?;
+            "served"
+        } catch {
+            BuildError.RouteConflict { message } => message,
+            std.sys.IoError { .. } => "io error",
+            _ => "other error",
+        }
+        assert outcome.contains("duplicate route GET /same")
+    }
+}
