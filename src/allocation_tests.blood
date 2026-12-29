@@ -17,8 +17,8 @@ test "steady-state dispatch keeps heap allocations bounded" {
     let scan: u64 = 0
     let req: http.WireRequest = match http.next_request(raw, mut scan, 1024) {
         .Whole { req } => req,
-        .Refused { status: _, at: _ } => fail BuildError.RouteConflict { message: "parse".clone() },
-        .More => fail BuildError.RouteConflict { message: "more".clone() },
+        .Refused { status: _, at: _ } => fail BuildError.RouteConflict { message: "parse" },
+        .More => fail BuildError.RouteConflict { message: "more" },
     }
     for _ in 0..8 {
         let response = app.respond(req, raw)
