@@ -1,0 +1,70 @@
+/// In-process dispatch and response microbenchmarks.
+namespace dracula.bench
+
+priv fn ok_handler(mut c: dracula.Ctx<()>) {
+    c.text(200, "ok\n")
+}
+
+priv fn run_plain_dispatch(mut b: std.perf.Bencher, move app: dracula.App<()>, raw_text: str) -> u64 {
+    let built: Result<(), dracula.BuildError> = try app.finish()
+    match built {
+        .Ok(_) => (),
+        .Err(_) => {
+            dracula.App.close(move app)
+            return 0
+        },
+    }
+    let raw = std.bytes.of_str(raw_text)
+    let scan: u64 = 0
+    let req: http.WireRequest = match http.next_request(raw, mut scan, 1024) {
+        .Whole { req } => req,
+        .Refused { status: _, at: _ } => {
+            dracula.App.close(move app)
+            return 0
+        },
+        .More => {
+            dracula.App.close(move app)
+            return 0
+        },
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let response = app.respond(req, raw)
+        acc += response.status.to_u64()
+    }
+    dracula.App.close(move app)
+    acc
+}
+
+/// Full dispatch of a static route returning text, including request preparation.
+pub fn bench_dispatch_plain(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/ok", ok_handler)
+    run_plain_dispatch(mut b, move app, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+
+priv fn param_handler(mut c: dracula.Ctx<()>) {
+    let id = c.param("id") ?? "0"
+    c.text(200, "id=$id\n")
+}
+
+/// Dispatch of a parameter route including named parameter decoding.
+pub fn bench_dispatch_param(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/users/{id}", param_handler)
+    run_plain_dispatch(mut b, move app, "GET /users/424242 HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+priv fn noop_mw(mut c: dracula.Ctx<()>, move next: dracula.Next<()>) {
+    next.run(mut c)
+}
+
+/// Dispatch through four onion middleware layers before a static handler.
+pub fn bench_dispatch_middleware(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.use(noop_mw)
+    app.use(noop_mw)
+    app.use(noop_mw)
+    app.use(noop_mw)
+    app.get("/ok", ok_handler)
+    run_plain_dispatch(mut b, move app, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
+}
