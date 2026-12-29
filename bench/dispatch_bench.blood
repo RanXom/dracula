@@ -68,3 +68,25 @@ pub fn bench_dispatch_middleware(mut b: std.perf.Bencher) -> u64 {
     app.get("/ok", ok_handler)
     run_plain_dispatch(mut b, move app, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
 }
+@derive(Copy, std.Json)
+priv struct BenchPoint {
+    x: u64,
+    y: u64,
+}
+
+priv fn json_handler(mut c: dracula.Ctx<()>) {
+    c.json(200, BenchPoint { x: 3, y: 4 })
+}
+
+/// Dispatch of a small JSON response, including encoding.
+pub fn bench_dispatch_json(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/json", json_handler)
+    run_plain_dispatch(mut b, move app, "GET /json HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+/// Dispatch of an unmatched request that builds the default 404 response.
+pub fn bench_dispatch_not_found(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/ok", ok_handler)
+    run_plain_dispatch(mut b, move app, "GET /missing HTTP/1.1\r\nHost: x\r\n\r\n")
+}
