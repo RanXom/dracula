@@ -118,3 +118,13 @@ test "wildcards keep their name and order after earlier params" {
     let res = app.call(.Get, "/orgs/acme/files/a/b/c")?
     assert res.text() == "org=acme rest=a/b/c\n"
 }
+test "params and queries decode multibyte UTF-8 escapes" {
+    let app = App.new(Q {})
+    defer App.close(move app)
+    app.get("/files/{name}.json", show_affix)
+    let res = app.call(.Get, "/files/%E2%9C%93.json")?
+    assert res.text() == "name=✓\n"
+    app.get("/search", show_query)
+    let q = app.call(.Get, "/search?a=%E2%9C%93")?
+    assert q.text() == "a=✓ b=- page=0 missing=-\n"
+}
