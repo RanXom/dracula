@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,5 +74,26 @@ func TestRunLoadgenAgainstTestServer(t *testing.T) {
 	text := out.String()
 	if !strings.Contains(text, "test: requests=") || !strings.Contains(text, "200=") {
 		t.Fatalf("report:\n%s", text)
+	}
+}
+func TestRunLoadgenJSONOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	defer srv.Close()
+	cfg := DefaultConfig()
+	cfg.URL = srv.URL
+	cfg.Concurrency = 2
+	cfg.Duration = 80 * time.Millisecond
+	cfg.Warmup = 0
+	cfg.JSONOutput = true
+	var out bytes.Buffer
+	if err := runLoadgen(cfg, "", &out); err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+		t.Fatalf("json output: %v\n%s", err, out.String())
+	}
+	if decoded["requests"].(float64) <= 0 {
+		t.Fatalf("no requests in %v", decoded)
 	}
 }
