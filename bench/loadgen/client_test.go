@@ -101,3 +101,32 @@ func TestRunOpenRecordsOverloadWhenWorkersCannotKeepUp(t *testing.T) {
 		t.Fatalf("expected some successful responses: %+v", s)
 	}
 }
+func TestRunClosedClassifiesTimeouts(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		w.WriteHeader(200)
+	})
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Concurrency = 1
+	cfg.Timeout = 15 * time.Millisecond
+	rec := runClosed(cfg, target, testRequest(t, target), 150*time.Millisecond)
+	s := rec.Summarize()
+	if s.ErrorClasses["timeout"] == 0 {
+		t.Fatalf("expected timeouts: %+v", s)
+	}
+}
+func TestRunClosedClassifiesHTTP500(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+	})
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Concurrency = 2
+	cfg.Timeout = time.Second
+	rec := runClosed(cfg, target, testRequest(t, target), 100*time.Millisecond)
+	s := rec.Summarize()
+	if s.Goodput != 0 || s.ErrorClasses["http_5xx"] == 0 || s.StatusCodes[500] == 0 {
+		t.Fatalf("500 classification: %+v", s)
+	}
+}
