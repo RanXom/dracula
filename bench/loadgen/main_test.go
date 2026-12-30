@@ -1,0 +1,77 @@
+package main
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseFlags(t *testing.T) {
+	var errBuf bytes.Buffer
+	cfg, label, err := parseFlags([]string{
+		"-url", "http://127.0.0.1:8080/x",
+		"-H", "X-One: 1",
+		"-H", "X-Two: 2",
+		"-mode", "open",
+		"-rate", "50",
+		"-c", "3",
+		"-duration", "200ms",
+		"-warmup", "0s",
+		"-timeout", "1s",
+		"-keepalive=false",
+		"-label", "test",
+	}, &errBuf)
+	if err != nil {
+		t.Fatalf("parse: %v\n%s", err, errBuf.String())
+	}
+	if cfg.Mode != ModeOpen || cfg.Rate != 50 || cfg.Concurrency != 3 || cfg.KeepAlive || len(cfg.Headers) != 2 || label != "test" {
+		t.Fatalf("cfg = %+v label=%q", cfg, label)
+	}
+	if cfg.Duration != 200*time.Millisecond {
+		t.Fatalf("duration = %v", cfg.Duration)
+	}
+}
+
+func TestParseFlagsRejectsBadInput(t *testing.T) {
+	var errBuf bytes.Buffer
+	for _, args := range [][]string{
+		{"-mode", "nope"},
+		{"-duration", "soon"},
+		{"-url", "https://example.test/"},
+		{"extra-arg"},
+	} {
+		if _, _, err := parseFlags(args, &errBuf); err == nil {
+			t.Fatalf("args %v should fail", args)
+		}
+	}
+}
+
+func TestRunLoadgenAgainstTestServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Test") != "1" {
+			w.WriteHeader(400)
+			return
+		}
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	var out bytes.Buffer
+	cfg := DefaultConfig()
+	cfg.URL = srv.URL + "/ok"
+	cfg.Headers = []string{"X-Test: 1"}
+	cfg.Concurrency = 2
+	cfg.Duration = 150 * time.Millisecond
+	cfg.Warmup = 0
+	cfg.Timeout = time.Second
+	if err := runLoadgen(cfg, "test", &out); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "test: requests=") || !strings.Contains(text, "200=") {
+		t.Fatalf("report:\n%s", text)
+	}
+}
