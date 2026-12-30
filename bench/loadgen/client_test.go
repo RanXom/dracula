@@ -80,3 +80,24 @@ func TestRunOpenSchedulesAtRate(t *testing.T) {
 		t.Fatalf("open-loop outcomes: %+v", s)
 	}
 }
+
+func TestRunOpenRecordsOverloadWhenWorkersCannotKeepUp(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(25 * time.Millisecond)
+		w.WriteHeader(200)
+	})
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Mode = ModeOpen
+	cfg.Rate = 400
+	cfg.Concurrency = 1
+	cfg.Timeout = time.Second
+	rec := runOpen(cfg, target, testRequest(t, target), 250*time.Millisecond)
+	s := rec.Summarize()
+	if s.ErrorClasses["overload"] == 0 {
+		t.Fatalf("expected overload drops: %+v", s)
+	}
+	if s.Goodput == 0 {
+		t.Fatalf("expected some successful responses: %+v", s)
+	}
+}

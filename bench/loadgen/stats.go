@@ -20,6 +20,7 @@ const (
 	ErrProtocol ErrorClass = "protocol"
 	ErrHTTP4xx  ErrorClass = "http_4xx"
 	ErrHTTP5xx  ErrorClass = "http_5xx"
+	ErrOverload ErrorClass = "overload"
 )
 
 // Recorder collects latency and outcome samples from one run.
