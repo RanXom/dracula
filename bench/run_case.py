@@ -72,7 +72,7 @@ def stop_server(proc, timeout=8.0):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--entry", required=True, help="Blood entry, for example bench.plain.main")
+    parser.add_argument("--entry", default="", help="Blood entry, for example bench.plain.main")
     parser.add_argument("--label", required=True)
     parser.add_argument("--path", default="/plain", help="request path for the target URL")
     parser.add_argument("--url", default="", help="full URL; overrides --path")
@@ -94,8 +94,12 @@ def main():
         loadgen = Path(args.loadgen) if args.loadgen else bin_dir / "loadgen"
         if not args.loadgen:
             build_loadgen(loadgen)
-        fixture = Path(args.fixture_bin) if args.fixture_bin else bin_dir / args.entry.replace(".", "-")
-        if not args.fixture_bin:
+        if args.fixture_bin:
+            fixture = Path(args.fixture_bin)
+        else:
+            if not args.entry:
+                parser.error("--entry is required unless --fixture-bin is given")
+            fixture = bin_dir / args.entry.replace(".", "-")
             build_fixture(args.entry, fixture)
         proc = subprocess.Popen([str(fixture)], cwd=bin_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
