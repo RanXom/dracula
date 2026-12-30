@@ -134,3 +134,34 @@ func TestParseTargetIPv6Hosts(t *testing.T) {
 		t.Fatalf("ipv6 default port: %+v", got)
 	}
 }
+func TestBuildRequestTrimsHeadersAndRequiresFields(t *testing.T) {
+	raw, err := BuildRequest("GET", "/", "h", "", []string{"  X-A:  1  "}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "X-A:  1\r\n") {
+		t.Fatalf("header not trimmed: %q", raw)
+	}
+	if _, err := BuildRequest("", "/", "h", "", nil, true); err == nil {
+		t.Fatal("missing method should fail")
+	}
+	if _, err := BuildRequest("GET", "", "h", "", nil, true); err == nil {
+		t.Fatal("missing target should fail")
+	}
+	if _, err := BuildRequest("GET", "/", "", "", nil, true); err == nil {
+		t.Fatal("missing host should fail")
+	}
+}
+
+func TestReadResponseBodylessStatuses(t *testing.T) {
+	for _, status := range []string{"204 No Content", "304 Not Modified"} {
+		raw := "HTTP/1.1 " + status + "\r\n\r\n"
+		head, err := ReadResponse(bufio.NewReader(strings.NewReader(raw)))
+		if err != nil {
+			t.Fatalf("%s: %v", status, err)
+		}
+		if head.Status < 200 || head.ContentLength != -1 {
+			t.Fatalf("%s head = %+v", status, head)
+		}
+	}
+}

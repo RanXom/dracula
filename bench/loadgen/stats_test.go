@@ -72,3 +72,24 @@ func TestSummaryMerge(t *testing.T) {
 		t.Fatalf("merge = %+v", got)
 	}
 }
+func TestRecorderEmptySummary(t *testing.T) {
+	r := NewRecorder()
+	s := r.Summarize()
+	if s.Requests != 0 || s.RPS != 0 || s.P50Ns != 0 || s.DurationMs != 0 {
+		t.Fatalf("empty summary = %+v", s)
+	}
+	if len(r.Timeline()) != 0 {
+		t.Fatal("empty timeline should be empty")
+	}
+}
+
+func TestRecorderIgnoresNegativeLatency(t *testing.T) {
+	r := NewRecorder()
+	start := time.Unix(100, 0)
+	r.Start(start)
+	r.Record(start.Add(time.Second), start, 200, ErrNone, 1)
+	s := r.Summarize()
+	if s.MaxNs != 0 || s.MeanNs != 0 {
+		t.Fatalf("negative latency not clamped: %+v", s)
+	}
+}
