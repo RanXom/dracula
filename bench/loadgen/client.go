@@ -41,23 +41,23 @@ func classifyNetErr(err error) ErrorClass {
 	return ErrRead
 }
 
-func (c *conn) roundTrip(req []byte, timeout time.Duration) (int, ErrorClass) {
+func (c *conn) roundTrip(req []byte, timeout time.Duration) (int, bool, ErrorClass) {
 	_ = c.nc.SetDeadline(time.Now().Add(timeout))
 	if _, err := c.bw.Write(req); err != nil {
-		return 0, ErrWrite
+		return 0, true, ErrWrite
 	}
 	if err := c.bw.Flush(); err != nil {
-		return 0, ErrWrite
+		return 0, true, ErrWrite
 	}
 	head, err := ReadResponse(c.br)
 	if err != nil {
 		var pe protocolError
 		if errors.As(err, &pe) {
-			return 0, ErrProtocol
+			return 0, true, ErrProtocol
 		}
-		return 0, classifyNetErr(err)
+		return 0, true, classifyNetErr(err)
 	}
-	return head.Status, ErrNone
+	return head.Status, head.Close, ErrNone
 }
 
 type protocolError struct{ msg string }
@@ -86,15 +86,12 @@ func runClosed(cfg Config, target Target, req []byte, duration time.Duration) *R
 						continue
 					}
 				}
-				status, class := c.roundTrip(req, cfg.Timeout)
+				status, serverClose, class := c.roundTrip(req, cfg.Timeout)
 				completed := time.Now()
 				rec.Record(scheduled, completed, status, class, 0)
-				if !cfg.KeepAlive || class != ErrNone {
+				if !cfg.KeepAlive || serverClose || class != ErrNone {
 					c.close()
 					c = nil
-					if !cfg.KeepAlive && class == ErrNone {
-						continue
-					}
 					if class != ErrNone {
 						time.Sleep(5 * time.Millisecond)
 					}
@@ -133,9 +130,9 @@ func runOpen(cfg Config, target Target, req []byte, duration time.Duration) *Rec
 						continue
 					}
 				}
-				status, class := c.roundTrip(req, cfg.Timeout)
+				status, serverClose, class := c.roundTrip(req, cfg.Timeout)
 				rec.Record(j.scheduled, time.Now(), status, class, 0)
-				if !cfg.KeepAlive || class != ErrNone {
+				if !cfg.KeepAlive || serverClose || class != ErrNone {
 					c.close()
 					c = nil
 				}

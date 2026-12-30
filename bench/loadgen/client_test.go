@@ -177,3 +177,20 @@ func TestRunClosedWithoutKeepAliveDialsNewConnections(t *testing.T) {
 		t.Fatalf("expected new connections per request, saw %d addresses", n)
 	}
 }
+
+func TestRunClosedReconnectsWhenServerClosesConnection(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(200)
+	})
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Concurrency = 2
+	cfg.KeepAlive = true
+	cfg.Timeout = time.Second
+	rec := runClosed(cfg, target, testRequest(t, target), 150*time.Millisecond)
+	s := rec.Summarize()
+	if s.Goodput == 0 || s.Errors != 0 {
+		t.Fatalf("server-close handling: %+v", s)
+	}
+}
