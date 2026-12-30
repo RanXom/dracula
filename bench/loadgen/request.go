@@ -196,18 +196,9 @@ func readChunked(r *bufio.Reader) error {
 }
 
 func readN(r *bufio.Reader, n int64) (int64, error) {
-	var total int64
-	buf := make([]byte, 32*1024)
-	for total < n {
-		want := int64(len(buf))
-		if n-total < want {
-			want = n - total
-		}
-		got, err := r.Read(buf[:want])
-		total += int64(got)
-		if err != nil {
-			return total, err
-		}
+	if n <= 0 {
+		return 0, nil
 	}
-	return total, nil
+	got, err := r.Discard(int(n))
+	return int64(got), err
 }
