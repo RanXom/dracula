@@ -88,15 +88,15 @@ func TestRunLoadgenJSONOutput(t *testing.T) {
 	cfg.Warmup = 0
 	cfg.JSONOutput = true
 	var out bytes.Buffer
-	if err := runLoadgen(cfg, "", &out); err != nil {
+	if err := runLoadgen(cfg, "json-run", &out); err != nil {
 		t.Fatal(err)
 	}
 	var decoded map[string]any
 	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
 		t.Fatalf("json output: %v\n%s", err, out.String())
 	}
-	if decoded["requests"].(float64) <= 0 {
-		t.Fatalf("no requests in %v", decoded)
+	if decoded["requests"].(float64) <= 0 || decoded["label"] != "json-run" {
+		t.Fatalf("unexpected json summary in %v", decoded)
 	}
 }
 

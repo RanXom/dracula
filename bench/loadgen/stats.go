@@ -96,6 +96,7 @@ func (r *Recorder) Record(scheduled time.Time, completed time.Time, status int, 
 
 // Summary is a stable, JSON-friendly snapshot of one run.
 type Summary struct {
+	Label         string           `json:"label,omitempty"`
 	Requests      int              `json:"requests"`
 	Goodput       int              `json:"goodput"`
 	Errors        int              `json:"errors"`
