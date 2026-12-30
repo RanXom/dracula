@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"sync"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -147,5 +148,32 @@ func TestRunClosedReadsChunkedResponses(t *testing.T) {
 	s := rec.Summarize()
 	if s.Goodput == 0 || s.Errors != 0 {
 		t.Fatalf("chunked response errors: %+v", s)
+	}
+}
+
+func TestRunClosedWithoutKeepAliveDialsNewConnections(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.RemoteAddr] = true
+		mu.Unlock()
+		w.WriteHeader(200)
+	})
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Concurrency = 2
+	cfg.KeepAlive = false
+	cfg.Timeout = time.Second
+	rec := runClosed(cfg, target, testRequest(t, target), 120*time.Millisecond)
+	s := rec.Summarize()
+	if s.Goodput < 2 {
+		t.Fatalf("too few responses: %+v", s)
+	}
+	mu.Lock()
+	n := len(seen)
+	mu.Unlock()
+	if n < 2 {
+		t.Fatalf("expected new connections per request, saw %d addresses", n)
 	}
 }
