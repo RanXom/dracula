@@ -28,3 +28,6 @@ def test_compare_cases_cover_three_backends(self):
         import compare
         labels = [c[0] for c in compare.CASES]
         self.assertEqual(labels, ["dracula", "raw", "appa"])
+def test_closed_case_labels_are_unique(self):
+        labels = [c[0] for c in run_suite.CLOSED_CASES]
+        self.assertEqual(len(labels), len(set(labels)))
