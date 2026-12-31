@@ -50,3 +50,7 @@ class ReportCliTests(unittest.TestCase):
             rc = report.main(["--title", "T", "--out", str(out), str(raw)])
             self.assertEqual(rc, 0)
             self.assertIn("| x | 1 | 1 |", out.read_text())
+class ReportDefaultsTests(unittest.TestCase):
+    def test_missing_label_gets_placeholder(self):
+        row = report.row_from_summary({"p50_ns": 0, "p99_ns": 0, "p999_ns": 0, "max_ns": 0})
+        self.assertEqual(row["label"], "(unlabeled)")

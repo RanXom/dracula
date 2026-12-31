@@ -1,6 +1,8 @@
-/// Raw pkg/http Handler baseline on 127.0.0.1:8080 for adapter overhead comparisons.
+/// Raw pkg/http Handler baseline on 127.0.0.1:8080 for adapter overhead comparisons. It answers
+/// every request with the same fixed body through `write_bytes_response`.
 namespace bench.raw
 
+@derive(Copy)
 struct RawHandler {}
 
 impl http.Handler for RawHandler {

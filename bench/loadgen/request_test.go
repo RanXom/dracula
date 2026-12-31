@@ -187,3 +187,24 @@ func TestBuildRequestContentLengthUsesByteCount(t *testing.T) {
 		t.Fatalf("content length wrong: %q", raw)
 	}
 }
+func TestReadResponseSkipsHeaderLinesWithoutColon(t *testing.T) {
+	raw := "HTTP/1.1 200 OK\r\nBogusLine\r\nContent-Length: 0\r\n\r\n"
+	head, err := ReadResponse(bufio.NewReader(strings.NewReader(raw)))
+	if err != nil || head.Status != 200 {
+		t.Fatalf("head=%+v err=%v", head, err)
+	}
+}
+func TestParseTargetRejectsBadPort(t *testing.T) {
+	if _, err := ParseTarget("http://127.0.0.1:notaport/"); err == nil {
+		t.Fatal("bad port should fail")
+	}
+}
+func TestBuildRequestKeepAliveOmitsCloseHeader(t *testing.T) {
+	raw, err := BuildRequest("GET", "/", "h", "", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "Connection: close") {
+		t.Fatalf("keepalive request carried close: %q", raw)
+	}
+}

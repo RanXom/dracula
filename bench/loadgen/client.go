@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"errors"
-	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -147,9 +146,6 @@ func runOpen(cfg Config, target Target, req []byte, duration time.Duration) *Rec
 		if !now.Before(deadline) {
 			break
 		}
-		if next.Before(now) {
-			next = now
-		}
 		select {
 		case jobs <- job{scheduled: next}:
 		default:
@@ -165,9 +161,4 @@ func runOpen(cfg Config, target Target, req []byte, duration time.Duration) *Rec
 	wg.Wait()
 	rec.Stop(time.Now())
 	return rec
-}
-
-// newProtocolError keeps fmt imported for callers that wrap response errors.
-func newProtocolError(format string, args ...any) error {
-	return protocolError{msg: fmt.Sprintf(format, args...)}
 }

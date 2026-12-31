@@ -1,4 +1,5 @@
-/// Application builder, route table, middleware list, and shared state owner.
+/// Application builder, route table, middleware list, and shared state owner. Registration is
+/// fail-free; validation happens when routes compile.
 namespace dracula
 
 priv struct Route<S> {

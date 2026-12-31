@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"sync"
 	"net/http/httptest"
@@ -239,5 +240,37 @@ func TestRunClosedClassifiesHTTP4xx(t *testing.T) {
 	s := rec.Summarize()
 	if s.Goodput != 0 || s.ErrorClasses["http_4xx"] == 0 {
 		t.Fatalf("4xx classification: %+v", s)
+	}
+}
+type fakeTimeoutErr struct{}
+
+func (fakeTimeoutErr) Error() string   { return "timeout" }
+func (fakeTimeoutErr) Timeout() bool   { return true }
+func (fakeTimeoutErr) Temporary() bool { return true }
+
+func TestClassifyNetErrTimeout(t *testing.T) {
+	if got := classifyNetErr(fakeTimeoutErr{}); got != ErrTimeout {
+		t.Fatalf("timeout class = %q", got)
+	}
+	if got := classifyNetErr(errors.New("boom")); got != ErrRead {
+		t.Fatalf("generic class = %q", got)
+	}
+}
+
+func TestRunOpenSchedulerCatchesUpToOfferedRate(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Mode = ModeOpen
+	cfg.Rate = 8000
+	cfg.Concurrency = 16
+	cfg.Timeout = time.Second
+	rec := runOpen(cfg, target, testRequest(t, target), 400*time.Millisecond)
+	s := rec.Summarize()
+	if s.Requests < 2600 || s.Requests > 3800 {
+		t.Fatalf("offered rate not scheduled: %+v", s)
+	}
+	if s.Errors != 0 || s.Goodput != s.Requests {
+		t.Fatalf("outcomes: %+v", s)
 	}
 }

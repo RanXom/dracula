@@ -12,3 +12,6 @@
 /bench/loadgen/loadgen
 __pycache__/
 *.pyc
+/bench/loadgen/loadgen
+/bench/loadgen/coverage.out
+/bench/loadgen/*.test

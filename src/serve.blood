@@ -1,4 +1,5 @@
-/// Server entry points: bind, signals, graceful drain, and scoped serving.
+/// Server entry points: bind, signals, graceful drain, and scoped serving. `serve` and
+/// `serve_with` drain on SIGINT or SIGTERM; `serve_on` stops when its task scope is cancelled.
 namespace dracula
 
 priv fn http_config(cfg: Config) -> http.Config {

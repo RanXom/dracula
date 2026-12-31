@@ -64,3 +64,17 @@ func TestSampleIntervalDisabledWithoutPID(t *testing.T) {
 		t.Fatalf("interval with pid = %v", got)
 	}
 }
+func TestOpenIntervalClampsHighRates(t *testing.T) {
+	c := DefaultConfig()
+	c.Mode = ModeOpen
+	c.Rate = 1e12
+	if got := c.OpenInterval(); got != time.Nanosecond {
+		t.Fatalf("high rate interval = %v", got)
+	}
+}
+func TestDefaultConfigExpectedValues(t *testing.T) {
+	c := DefaultConfig()
+	if c.Mode != ModeClosed || c.Concurrency != 16 || !c.KeepAlive || c.Duration != 10*time.Second {
+		t.Fatalf("defaults = %+v", c)
+	}
+}

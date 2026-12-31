@@ -1,4 +1,5 @@
-/// Bearer-token middleware example.
+/// Bearer-token middleware example. One middleware guards every route, including unmatched
+/// paths, and returns 401 with a `WWW-Authenticate` header when the token fails.
 namespace example.auth
 
 @derive(std.Json, Eq, Show)

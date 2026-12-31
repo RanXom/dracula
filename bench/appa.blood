@@ -1,4 +1,5 @@
-/// pkg/http App-service baseline on 127.0.0.1:8080, which can use io_uring on Linux.
+/// pkg/http App-service baseline on 127.0.0.1:8080, which can use io_uring on Linux. It answers
+/// `GET /plain` through the App service ladder for a fair serving-path comparison.
 namespace bench.appa
 
 layer PlainApp: http.App {
