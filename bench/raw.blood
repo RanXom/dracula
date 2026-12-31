@@ -1,0 +1,26 @@
+/// Raw pkg/http Handler baseline on 127.0.0.1:8080 for adapter overhead comparisons.
+namespace bench.raw
+
+struct RawHandler {}
+
+impl http.Handler for RawHandler {
+    fn check_head(mut h: Self, _head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool {
+        true
+    }
+
+    fn handle(mut h: Self, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let body: [u8; 6] = b"hello\n"
+        http.write_bytes_response(mut tx, 200, "text/plain", body, date, close)
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let listener = http.listen(8080)?
+        defer std.sys.Net.close(move listener) ?? ()
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        let handler = RawHandler {}
+        http.serve_on_signals_handler_plain(listener, mut handler, signals, http.ServeOptions {})?
+    }
+}

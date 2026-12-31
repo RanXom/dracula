@@ -1,0 +1,21 @@
+/// pkg/http App-service baseline on 127.0.0.1:8080, which can use io_uring on Linux.
+namespace bench.appa
+
+layer PlainApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/plain", 0u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) {
+            return response
+        }
+        http.Response.text(200, "hello\n")
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, PlainApp } {
+        http.serve(8080)?
+    }
+}

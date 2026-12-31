@@ -1,0 +1,127 @@
+/// In-process dispatch and response microbenchmarks.
+namespace dracula.bench
+
+priv fn ok_handler(mut c: dracula.Ctx<()>) {
+    c.text(200, "ok\n")
+}
+
+priv fn run_plain_dispatch(mut b: std.perf.Bencher, move app: dracula.App<()>, raw_text: str) -> u64 {
+    let built: Result<(), dracula.BuildError> = try app.finish()
+    match built {
+        .Ok(_) => (),
+        .Err(_) => {
+            dracula.App.close(move app)
+            return 0
+        },
+    }
+    let raw = std.bytes.of_str(raw_text)
+    let scan: u64 = 0
+    let req: http.WireRequest = match http.next_request(raw, mut scan, 1_048_576) {
+        .Whole { req } => req,
+        .Refused { status: _, at: _ } => {
+            dracula.App.close(move app)
+            return 0
+        },
+        .More => {
+            dracula.App.close(move app)
+            return 0
+        },
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let response = app.respond(req, raw)
+        acc += response.status.to_u64()
+    }
+    dracula.App.close(move app)
+    acc
+}
+
+/// Full dispatch of a static route returning text, including request preparation.
+pub fn bench_dispatch_plain(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/ok", ok_handler)
+    run_plain_dispatch(mut b, move app, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+
+priv fn param_handler(mut c: dracula.Ctx<()>) {
+    let id = c.param("id") ?? "0"
+    c.text(200, "id=$id\n")
+}
+
+/// Dispatch of a parameter route including named parameter decoding.
+pub fn bench_dispatch_param(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/users/{id}", param_handler)
+    run_plain_dispatch(mut b, move app, "GET /users/424242 HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+priv fn noop_mw(mut c: dracula.Ctx<()>, move next: dracula.Next<()>) {
+    next.run(mut c)
+}
+
+/// Dispatch through four onion middleware layers before a static handler.
+pub fn bench_dispatch_middleware(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.use(noop_mw)
+    app.use(noop_mw)
+    app.use(noop_mw)
+    app.use(noop_mw)
+    app.get("/ok", ok_handler)
+    run_plain_dispatch(mut b, move app, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+@derive(Copy, std.Json)
+priv struct BenchPoint {
+    x: u64,
+    y: u64,
+}
+
+priv fn json_handler(mut c: dracula.Ctx<()>) {
+    c.json(200, BenchPoint { x: 3, y: 4 })
+}
+
+/// Dispatch of a small JSON response, including encoding.
+pub fn bench_dispatch_json(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/json", json_handler)
+    run_plain_dispatch(mut b, move app, "GET /json HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+/// Dispatch of an unmatched request that builds the default 404 response.
+pub fn bench_dispatch_not_found(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/ok", ok_handler)
+    run_plain_dispatch(mut b, move app, "GET /missing HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+priv fn query_handler(mut c: dracula.Ctx<()>) {
+    let a = c.query("a") ?? ""
+    let page = c.query_u64("page") ?? 0
+    c.text(200, "a=$a page=$page\n")
+}
+
+/// Dispatch of a route reading two query parameters.
+pub fn bench_dispatch_query(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/search", query_handler)
+    run_plain_dispatch(mut b, move app, "GET /search?a=hello+world&page=42 HTTP/1.1\r\nHost: x\r\n\r\n")
+}
+priv fn header_handler(mut c: dracula.Ctx<()>) {
+    let tag = c.header("X-Tag") ?? "none"
+    c.text(200, "tag=$tag\n")
+}
+
+/// Dispatch of a route reading one request header.
+pub fn bench_dispatch_header(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.get("/tag", header_handler)
+    run_plain_dispatch(mut b, move app, "GET /tag HTTP/1.1\r\nHost: x\r\nX-Tag: blue\r\n\r\n")
+}
+priv fn body_handler(mut c: dracula.Ctx<()>) {
+    let n = c.body_bytes().len
+    c.text(200, "n=$n\n")
+}
+
+/// Dispatch of a POST route reading a 4 KiB request body, including the rx copy.
+pub fn bench_dispatch_body_4k(mut b: std.perf.Bencher) -> u64 {
+    let app = dracula.App.new(())
+    app.post("/echo", body_handler)
+    let raw: str = "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4096\r\n\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    run_plain_dispatch(mut b, move app, raw)
+}

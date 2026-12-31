@@ -1,0 +1,119 @@
+/// In-process microbenchmarks for routing and dispatch.
+namespace dracula.bench
+
+priv fn make_router(patterns: [str]) -> Option<http.Router> {
+    let builder = http.RouterBuilder.new()
+    for i in 0..patterns.len {
+        let added: Result<(), http.RouteConflict> = try builder.add(http.Method.Get, patterns[i], i.to_u32())
+        match added {
+            .Ok(_) => (),
+            .Err(_) => return .None,
+        }
+    }
+    match try builder.compile() {
+        .Ok(router) => .Some(router),
+        .Err(_) => .None,
+    }
+}
+
+/// Matches a static route through the compiled pkg/http router.
+pub fn bench_router_static(mut b: std.perf.Bencher) -> u64 {
+    let .Some(router) = make_router(["/health", "/static", "/users/{id}", "/files/*rest", "/about"]) else { return 0 }
+    let path = b"/static"
+    let acc: u64 = 0
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0u32, len: 0u32 }; 16]
+    while b.step() {
+        acc += match router.match_bytes(http.Method.Get, path, mut spans) {
+            .Found { index, .. } => index,
+            _ => 0,
+        }
+    }
+    acc
+}
+
+/// Matches a single-segment parameter route.
+pub fn bench_router_param(mut b: std.perf.Bencher) -> u64 {
+    let .Some(router) = make_router(["/health", "/static", "/users/{id}", "/files/*rest", "/about"]) else { return 0 }
+    let path = b"/users/424242"
+    let acc: u64 = 0
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0u32, len: 0u32 }; 16]
+    while b.step() {
+        acc += match router.match_bytes(http.Method.Get, path, mut spans) {
+            .Found { index, param_count } => index + param_count.to_u64(),
+            _ => 0,
+        }
+    }
+    acc
+}
+
+/// Matches a trailing wildcard route.
+pub fn bench_router_wildcard(mut b: std.perf.Bencher) -> u64 {
+    let .Some(router) = make_router(["/health", "/static", "/users/{id}", "/files/*rest", "/about"]) else { return 0 }
+    let path = b"/files/css/site/theme.css"
+    let acc: u64 = 0
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0u32, len: 0u32 }; 16]
+    while b.step() {
+        acc += match router.match_bytes(http.Method.Get, path, mut spans) {
+            .Found { index, .. } => index,
+            _ => 0,
+        }
+    }
+    acc
+}
+
+/// Matches a path that hits no route.
+pub fn bench_router_not_found(mut b: std.perf.Bencher) -> u64 {
+    let .Some(router) = make_router(["/health", "/static", "/users/{id}", "/files/*rest", "/about"]) else { return 0 }
+    let path = b"/missing/path"
+    let acc: u64 = 0
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0u32, len: 0u32 }; 16]
+    while b.step() {
+        acc += match router.match_bytes(http.Method.Get, path, mut spans) {
+            .NotFound => 1,
+            _ => 0,
+        }
+    }
+    acc
+}
+/// Decodes one query component containing percent escapes and a plus sign.
+pub fn bench_decode_component(mut b: std.perf.Bencher) -> u64 {
+    let raw = b"hello%20world%2Fdracula+bench"
+    let acc: u64 = 0
+    while b.step() {
+        match dracula.decode_component(raw, true) {
+            .Some(text) => acc += text.len(),
+            .None => (),
+        }
+    }
+    acc
+}
+/// Parses a large decimal unsigned integer with overflow checks.
+pub fn bench_parse_u64(mut b: std.perf.Bencher) -> u64 {
+    let text = "1234567890123456"
+    let acc: u64 = 0
+    while b.step() {
+        match dracula.parse_u64_opt(text) {
+            .Some(value) => acc ^= value,
+            .None => (),
+        }
+    }
+    acc
+}
+/// Matches the last of many static routes.
+pub fn bench_router_many_static(mut b: std.perf.Bencher) -> u64 {
+    let patterns: [str] = [
+        "/r00", "/r01", "/r02", "/r03", "/r04", "/r05", "/r06", "/r07", "/r08", "/r09",
+        "/r10", "/r11", "/r12", "/r13", "/r14", "/r15", "/r16", "/r17", "/r18", "/r19",
+    ]
+    let .Some(router) = make_router(patterns) else { return 0 }
+    let path = b"/r19"
+    let acc: u64 = 0
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0u32, len: 0u32 }; 16]
+    while b.step() {
+        acc += match router.match_bytes(http.Method.Get, path, mut spans) {
+            .Found { index, .. } => index,
+            _ => 0,
+        }
+    }
+    acc
+}
