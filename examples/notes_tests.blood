@@ -113,3 +113,11 @@ test "notes list keeps insertion order" {
     let b = list.text().find("beta") ?? 9999
     assert a < b
 }
+test "notes responses use the JSON content type" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let list = app.call(.Get, "/notes")?
+    assert (list.header("Content-Type") ?? "") == "application/json"
+    let made = app.call(.Post, "/notes", "", r#"{"text":"typed"}"#)?
+    assert (made.header("Content-Type") ?? "") == "application/json"
+}
