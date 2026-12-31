@@ -18,3 +18,12 @@ func FuzzReadResponse(f *testing.F) {
 		_, _ = ReadResponse(bufio.NewReader(strings.NewReader(raw)))
 	})
 }
+func FuzzBuildRequest(f *testing.F) {
+	f.Add("GET", "/plain", "127.0.0.1:8080", "", "X-Tag: blue")
+	f.Fuzz(func(t *testing.T, method, target, host, body, header string) {
+		if len(method)+len(target)+len(host)+len(body)+len(header) > 4096 {
+			return
+		}
+		_, _ = BuildRequest(method, target, host, body, []string{header}, true)
+	})
+}
