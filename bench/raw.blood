@@ -1,6 +1,7 @@
 /// Raw pkg/http Handler baseline on 127.0.0.1:8080 for adapter overhead comparisons.
 namespace bench.raw
 
+@derive(Copy)
 struct RawHandler {}
 
 impl http.Handler for RawHandler {
