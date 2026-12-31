@@ -194,3 +194,8 @@ func TestReadResponseSkipsHeaderLinesWithoutColon(t *testing.T) {
 		t.Fatalf("head=%+v err=%v", head, err)
 	}
 }
+func TestParseTargetRejectsBadPort(t *testing.T) {
+	if _, err := ParseTarget("http://127.0.0.1:notaport/"); err == nil {
+		t.Fatal("bad port should fail")
+	}
+}
