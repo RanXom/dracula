@@ -1,0 +1,118 @@
+/// Streaming and real-time bridge helpers over `pkg/http`'s `Exchange` service. Request framing,
+/// SSE queue bounds and WebSocket upgrade/frame primitives stay in pkg/http.
+namespace dracula
+
+/// Builds the pkg/http SSE stream bounds with a 15 second keep-alive default.
+pub fn sse_config(
+    max_queue_bytes: u64 = 262_144,
+    heartbeat_ms: u64 = 15_000,
+    write_timeout_ms: u64 = 30_000,
+) -> http.SseConfig {
+    http.SseConfig { max_queue_bytes, heartbeat_ms, write_timeout_ms }
+}
+
+/// Formats an SSE `retry:` control line. pkg/http's live `SseFrame`/`SseWriter` do not expose
+/// retry emission yet, so raw/Pull SSE producers can prepend this line.
+pub fn sse_retry(ms: u64) -> str {
+    "retry: $ms\n\n"
+}
+
+priv fn stream_conflict(err: http.RouteConflict) -> BuildError {
+    BuildError.route_conflict(err)
+}
+
+priv fn compile_streaming() -> () needs { http.Exchange } fails { BuildError } {
+    let _router: http.Router = try {
+        http.compile_exchange()?
+    } catch {
+        err => fail BuildError.route_conflict(err),
+    }
+}
+
+/// Serves the provided `http.Exchange` with Dracula `Config`, loopback bind defaults, reuseport,
+/// SIGINT/SIGTERM graceful drain and route-conflict mapping to `BuildError` before binding.
+///
+/// The caller provides `http.Exchange`, `http.Ticker`, `http.SseHub`, `http.WorkerLane` and
+/// `http.PipeLane`. Response framing, SSE queue bounds and upgrade handoff stay in pkg/http.
+pub fn serve_streaming(cfg: Config = Config.default()) -> ()
+    needs {
+        http.Exchange,
+        http.Ticker,
+        http.SseHub,
+        http.WorkerLane,
+        http.PipeLane,
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Signals,
+    }
+    fails { BuildError, std.sys.IoError } {
+    compile_streaming()?
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let server_cfg = http.ServerConfig {
+        addr: cfg.addr,
+        port: cfg.port,
+        reuseport: cfg.reuseport,
+        config: http_config(cfg),
+        max_conns: cfg.max_conns,
+        tick_ms: .None,
+        drain_ms: cfg.drain_ms,
+    }
+    let (server, handle) = http.BoundServer.bind(server_cfg)?
+    defer handle.release()
+    try {
+        server.run_on_signals(signals)?
+    } catch {
+        http.RouteConflict.Duplicate { method, first, second, path } => fail stream_conflict(http.RouteConflict.Duplicate { method, first, second, path }),
+        http.RouteConflict.AmbiguousParam { first, second, first_path, second_path } => fail stream_conflict(http.RouteConflict.AmbiguousParam { first, second, first_path, second_path }),
+        http.RouteConflict.AmbiguousAffix { first, second, first_path, second_path } => fail stream_conflict(http.RouteConflict.AmbiguousAffix { first, second, first_path, second_path }),
+        http.RouteConflict.DuplicateRouteId { id } => fail stream_conflict(http.RouteConflict.DuplicateRouteId { id }),
+        http.RouteConflict.InvalidPattern { index, path, reason } => fail stream_conflict(http.RouteConflict.InvalidPattern { index, path, reason }),
+        http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit } => fail stream_conflict(http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit }),
+        err => fail err,
+    }
+}
+
+/// Serves the provided `http.Exchange` on a caller-owned listener until scope cancellation or
+/// graceful drain. The caller keeps ownership of `listener`.
+pub fn serve_streaming_on(listener: std.os.Fd, cfg: Config = Config.default()) -> ()
+    needs {
+        http.Exchange,
+        http.Ticker,
+        http.SseHub,
+        http.WorkerLane,
+        http.PipeLane,
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+    }
+    fails { BuildError, std.sys.IoError } {
+    compile_streaming()?
+    let options = http.ServeOptions {
+        addr: cfg.addr,
+        config: http_config(cfg),
+        max_conns: cfg.max_conns,
+        tick_ms: .None,
+        drain_ms: cfg.drain_ms,
+    }
+    try {
+        http.serve_exchange_on(listener, options)?
+    } catch {
+        http.RouteConflict.Duplicate { method, first, second, path } => fail stream_conflict(http.RouteConflict.Duplicate { method, first, second, path }),
+        http.RouteConflict.AmbiguousParam { first, second, first_path, second_path } => fail stream_conflict(http.RouteConflict.AmbiguousParam { first, second, first_path, second_path }),
+        http.RouteConflict.AmbiguousAffix { first, second, first_path, second_path } => fail stream_conflict(http.RouteConflict.AmbiguousAffix { first, second, first_path, second_path }),
+        http.RouteConflict.DuplicateRouteId { id } => fail stream_conflict(http.RouteConflict.DuplicateRouteId { id }),
+        http.RouteConflict.InvalidPattern { index, path, reason } => fail stream_conflict(http.RouteConflict.InvalidPattern { index, path, reason }),
+        http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit } => fail stream_conflict(http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit }),
+        err => fail err,
+    }
+}
+
+/// Answers one in-memory request against the provided `http.Exchange` through pkg/http's
+/// single-shot test pipeline, mapping route conflicts to `BuildError`.
+pub fn call_streaming(req: http.TestReq, cfg: Config = Config.default()) -> http.TestRes
+    needs { http.Exchange } fails { BuildError } {
+    compile_streaming()?
+    http.call_exchange(req, http_config(cfg))
+}

@@ -1,6 +1,6 @@
 # Public API
 
-This document defines the shipped v0.1 pure surface, the v0.2 effectful bridge and the v0.3 route composition surface. Names and signatures match the code at tag `v0.3.0`; compiler-driven spellings are noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.3.
+This document defines the shipped v0.1 pure surface, the v0.2 effectful bridge, the v0.3 route composition surface and the v0.4 streaming bridge. Names and signatures match the code at tag `v0.4.0`; compiler-driven spellings are noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.4.
 
 ## Hello server
 
@@ -323,6 +323,55 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 - In-memory tests provide a mock layer, `std.sys.MemFs` or `std.sys.Clock.Fixed` and the generated `*.Http.App`, then call `dracula.call_effectful`. Real-socket tests use `serve_effectful_on` with an ephemeral listener.
 - Complete example: `examples/notes_effect/notes_effect.blood` with `notes_effect_tests.blood` (mock store, MemFs persistence, wrapping auth layer) and a system scenario in `tests/system/run.py`.
 
+## Streaming and real-time (v0.4)
+
+Streaming uses `pkg/http`'s `http.Exchange` service because Blood services are monomorphic and cannot be implemented generically for `App<S>` state. The pure `App<S>` route table and `Ctx`/`Next` dispatch are unchanged; a streaming service is served by its own `Exchange` layer and server, not mixed into the same `App<S>` router. A single process can run both only as separate services/listeners.
+
+### Server and test helpers
+
+```blood
+provide {
+    std.sys.Host,
+    http.SseHub.MemoryWithKey(key, http.SseHubConfig { max_pending_per_conn: 64 }),
+    http.Ticker.None, http.WorkerLane.None, http.PipeLane.None,
+    StreamingExample, StreamAuth,
+} {
+    dracula.serve_streaming()?
+}
+```
+
+- `dracula.serve_streaming(cfg = Config.default()) -> () needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { BuildError, std.sys.IoError }` precompiles routes, maps `RouteConflict` to `BuildError` before binding, binds `Config.addr:port` (reuseport and limits mapped), watches SIGINT/SIGTERM and drains with `Config.drain_ms`; SIGHUP reload stays pkg/http's `BoundServer` behavior.
+- `dracula.serve_streaming_on(listener, cfg = Config.default()) -> () needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BuildError, std.sys.IoError }` serves a caller-owned listener until scope cancellation or drain.
+- `dracula.call_streaming(req: http.TestReq, cfg = Config.default()) -> http.TestRes needs { http.Exchange } fails { BuildError }` answers one synthetic request through pkg/http's single-shot exchange pipeline (buffered and one-pull streams); live SSE/WebSocket loops need a real listener or `BoundServer`.
+- Routes are registered on `http.RouterBuilder`: `b.push_prefix("/api")` for a group prefix, `b.add(method, pattern, id)` for replies and Pull, `b.add_stream(method, pattern, id)` for SSE (`RouteKind.Sse`), and `b.add(..., RoutePolicy { route_kind: RouteKind.Upgrade })` for upgrades. Registration order is the route order; prefix validation and route conflict messages are pkg/http's.
+- Auth/middleware as a wrapping layer: `layer StreamAuth: http.Exchange needs { http.Exchange } { fn check_head(meta, req) ... }` with `..` forwarding the rest; `check_head` runs before stream/upgrade entry, and `on_send`/`on_close` are available for headers and cleanup. `examples/streaming/streaming.blood` demonstrates an auth wrapper and `/api` group.
+
+### SSE and slow clients
+
+- `dracula.sse_config(max_queue_bytes = 262_144, heartbeat_ms = 15_000, write_timeout_ms = 30_000) -> http.SseConfig` returns bounded streaming defaults with keep-alive comments (heartbeat) and a write timeout.
+- Live SSE uses `Outcome.Sse { head: http.ResponseHead.sse(), config: ... }` and `http.SseHub` topics/frames (`SseFrame { event, id, data }`). `SseHub.subscribe` in the handler; `SseHub.publish`/`push_to` deliver events; `Outcome.Sse` enters pkg/http's bounded per-stream queue.
+- Queue overflow closes only the slow client with `StreamCloseReason.Overflow` and `on_close` fires; `Exchange` automatically unsubscribes connections from `SseHub` on close/drain. The server keeps serving other clients.
+- `dracula.sse_retry(ms) -> str` formats `retry: N
+
+`. pkg/http's live `SseFrame`/`SseWriter` do not expose a retry field yet, so Exchange `Outcome.Sse` cannot emit it automatically; use the helper with raw `SseWriter`/Pull producers until upstream supports it.
+- Pull responses (`Outcome.Pull` + `Exchange.pull`) write explicit chunks and follow pkg/http backpressure (`EXCHANGE_PULL_HIGH_WATER` 64 KiB, max queue 256 KiB).
+
+### WebSocket handoff
+
+- `dracula.websocket_accept(req: http.Request) -> Option<http.ResponseHead>` validates GET, `Upgrade: websocket`, `Sec-WebSocket-Version: 13`, key and builds the `101` response head with `Connection`, `Upgrade` and `Sec-WebSocket-Accept`. Return `Outcome.Upgrade { head, flight }`; pkg/http flushes 101 and calls `Exchange.on_upgrade(meta, flight, move detached)`.
+- `DetachedConn` is linear; consume it with `DetachedConn.close()`, `into_fd()`/`into_raw()` or `http.Duplex.from_detached(move detached)`. `http.ws_decode_frame` / `http.ws_encode_frame` provide frame validation and encoding. Auth runs in `check_head`/`handle` before returning `Outcome.Upgrade`.
+- v0.4 supplies handshake validation and detached handoff, not a persistent WebSocket server session: fragmentation reassembly, enforcing client-to-server masking, ping/pong, close handshake, idle timeouts and per-message queue limits remain user code (the example echoes one early frame then closes). TLS upgrades are rejected `501` by pkg/http's Exchange currently; cleartext HTTP/1.1 only.
+
+### Not in v0.4: live request-body streaming
+
+pkg/http exposes incremental request reads only at the raw `http.Conn` shell (`begin_body_stream`/`take_body_chunk`); `BodyPlan.Pipe` and live `BodyIO` are not wired through `Handler`, `StreamHandler`, `StreamApp` or `Exchange`. Dracula does not own a separate reactor/framer, so `Config.max_body` and chunked wire caps still bound buffered request bodies before handlers; live request streaming is deferred until pkg/http exposes that hook.
+
+### Wire responsibilities kept in pkg/http
+
+- HTTP/1.1 parsing, deadlines, body/head caps, `Expect: 100-continue`, keep-alive/persistence and connection close.
+- Pull response framing/backpressure queues, SSE headers, event/data sanitization, heartbeat comments, queue bounds and close reasons, `SseHub` storage/wake/cleanup, drain and listener ownership.
+- WebSocket upgrade request validation, 101 flush, `DetachedConn` lifecycle, frame codec validation/encoding; TLS/H2 endpoints remain pkg/http.
+
 ## Escape hatches and limits
 
 ### Service-backed handlers (database, files, clock, outbound HTTP)
@@ -344,7 +393,7 @@ This boundary is a v0.2 product decision, not an oversight.
 - Multi-shard worker pools with `WorkerPool` / `BodyPlan.Worker`, `BoundServer` reload, and server handles.
 - Per-route body limits and custom body plans.
 
-Dracula v0.2 covers the small pure route-table case and the effectful `http.App` bridge without breaking the v0.1 pure API. Streaming, workers and broader protocol features remain follow-ups.
+Dracula v0.4 covers the pure route table, effectful `http.App` bridge and an `http.Exchange` streaming bridge. Live request-body streaming, persistent WebSocket sessions, workers and broader protocol features remain follow-ups.
 
 ## Naming and style
 

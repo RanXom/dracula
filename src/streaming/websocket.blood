@@ -1,0 +1,44 @@
+/// WebSocket upgrade handshake helpers over `pkg/http`'s handshake and socket handoff APIs.
+/// Frame encoding, decoding and upgrade detachment stay in pkg/http.
+namespace dracula
+
+/// Validates a WebSocket upgrade request and builds the `101 Switching Protocols` response head.
+/// Returns `None` for non-upgrade requests, a protocol other than websocket, a missing or
+/// malformed key, a version other than 13, or an invalid header; callers reply 400/426.
+pub fn websocket_accept(req: http.Request) -> Option<http.ResponseHead> {
+    if req.head.method != http.Method.Get {
+        return .None
+    }
+    let protocol: Option<str> = req.head.upgrade_protocol(req.rx.view_of())
+    let .Some(proto) = protocol else { return .None }
+    if proto != "websocket" {
+        return .None
+    }
+    let version: str = req.header("Sec-WebSocket-Version") ?? ""
+    if version != "13" {
+        return .None
+    }
+    let key: Option<str> = req.header("Sec-WebSocket-Key")
+    let .Some(key_text) = key else { return .None }
+    let accept: str = http.websocket_accept_key(key_text)
+    if accept.len() == 0 {
+        return .None
+    }
+    let h0: http.ResponseHead = http.ResponseHead.new(101u16)
+    let h1: http.ResponseHead = try {
+        h0.with_header("Connection", "Upgrade")?
+    } catch {
+        _ => return .None,
+    }
+    let h2: http.ResponseHead = try {
+        h1.with_header("Upgrade", "websocket")?
+    } catch {
+        _ => return .None,
+    }
+    let h3: http.ResponseHead = try {
+        h2.with_header("Sec-WebSocket-Accept", accept)?
+    } catch {
+        _ => return .None,
+    }
+    .Some(h3)
+}

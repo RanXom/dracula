@@ -1,6 +1,6 @@
 # Dracula
 
-Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.3.0`.
+Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.4.0`.
 
 It gives small services the ergonomics of route tables, handlers, middleware, JSON helpers, shared state and graceful shutdown while keeping the framework surface small and bounded. Parsing, deadlines, body limits, framing and drain stay in `pkg/http`.
 
@@ -16,6 +16,7 @@ It gives small services the ergonomics of route tables, handlers, middleware, JS
 - Pooled request buffers capped at 64 buffers x 8 KiB; larger uploads are freed instead of retained.
 - Prebuilt router matching and dispatch with zero steady-state heap allocations once buffers are pooled.
 - Effectful bridge for `pkg/http` `http.App` services derived with `@derive(http.Api)` or written as layers: `serve_effectful`, `serve_effectful_on` and `call_effectful` share Dracula `Config`, SIGINT/SIGTERM drain, statistics-friendly `TestResponse` and mock-service tests.
+- Streaming bridge over `pkg/http` `http.Exchange`: `serve_streaming`/`serve_streaming_on`/`call_streaming` with chunked Pull responses, bounded live SSE queues (`sse_config`), SSE retry formatting, WebSocket 101 handshake helper (`websocket_accept`) and upgrade handoff.
 
 ## Quick start
 
@@ -55,6 +56,7 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 - `examples/notes/notes.blood` - in-memory JSON notes CRUD in one `/notes` group with named routes and validation plus 400/404/405/422 outcomes.
 - `examples/notes_effect/notes_effect.blood` - file-backed JSON notes using `@derive(http.Api)`, a `NoteStore` service layer needing `std.sys.Fs`, a mock layer test and a wrapping auth layer.
 - `examples/auth/auth.blood` - group-scoped bearer-token middleware on the `/secret` group (routes plus unmatched paths under that prefix).
+- `examples/streaming/streaming.blood` - `/api` group with auth wrapper layer, chunked Pull `/chunks`, live SSE `/events` + `/notify`, slow-client overflow, and WebSocket handshake/echo `/ws`.
 - `examples/capped/capped.blood` - a one-connection cap used by the overload test.
 
 ### Route groups and named routes
@@ -74,6 +76,27 @@ let link = app.url("api.notes", ["42"])   // Some("/api/notes/42")
 ```
 
 Group prefixes join like `pkg/http` mount prefixes; group middleware wraps group routes and unmatched paths under the prefix; custom handlers fall back from group to app. See [docs/public-api.md](docs/public-api.md#route-groups-named-routes-and-custom-handlers-v03).
+
+### Streaming and real-time
+
+Streaming is an opt-in bridge over `pkg/http`'s `http.Exchange` service; pure `App<S>` and its Dispatch stay unchanged. Give Dracula an Exchange layer (groups via `b.push_prefix`, `b.add_stream` for SSE, `RouteKind.Upgrade` for WebSocket) plus `Ticker`/`SseHub`/`WorkerLane`/`PipeLane` providers:
+
+```blood
+provide {
+    std.sys.Host,
+    http.SseHub.MemoryWithKey(key, http.SseHubConfig {}),
+    http.Ticker.None, http.WorkerLane.None, http.PipeLane.None,
+    StreamingExample, StreamAuth,
+} {
+    dracula.serve_streaming()?
+}
+```
+
+- `serve_streaming(cfg)` binds with Dracula `Config` and drains on SIGINT/SIGTERM; `serve_streaming_on(listener, cfg)` serves a caller-owned listener until scope cancellation.
+- `call_streaming(TestReq, cfg)` answers single-shot buffered/Pull requests in memory and maps route conflicts to `BuildError`.
+- `dracula.sse_config(max_queue_bytes, heartbeat_ms, write_timeout_ms)` builds bounded `http.SseConfig` (256 KiB, 15 s keep-alive, 30 s write timeout defaults); `dracula.sse_retry(ms)` formats `retry: N` for raw/Pull SSE producers.
+- `dracula.websocket_accept(req) -> Option<http.ResponseHead>` validates the RFC 6455 handshake and builds the 101 head; handoff uses `Outcome.Upgrade` + `on_upgrade` with `pkg/http` `DetachedConn`/`Duplex`/frame codec.
+- Slow SSE clients overflow at the per-stream queue bound and are unsubscribed/closed; `on_close` and `SseHub` cleanup release state. See [docs/public-api.md](docs/public-api.md#streaming-and-real-time-v04) for the exact responsibilities and limits.
 
 ### Effectful handlers
 
@@ -101,7 +124,7 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 
 ## Repository layout
 
-- `src/app/`, `src/request/` and `src/effectful/` - library modules, with sibling tests beside them.
+- `src/app/`, `src/request/`, `src/effectful/` and `src/streaming/` - library modules, with sibling tests beside them.
 - `src/tests/app/` and `src/tests/socket/` - cross-cutting, property and socket test suites.
 - `examples/<name>/` - runnable examples and their tests.
 - `bench/fixtures/` - Blood microbenchmarks and server fixtures; `bench/loadgen/` - Go load generator; `bench/*.py` and `bench/*.sh` - runners and report tools.
