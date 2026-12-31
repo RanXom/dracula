@@ -25,3 +25,13 @@ func BenchmarkReadResponseContentLength(b *testing.B) {
 		}
 	}
 }
+func BenchmarkReadResponseChunked(b *testing.B) {
+	raw := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		r := bufio.NewReader(strings.NewReader(raw))
+		if _, err := ReadResponse(r); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

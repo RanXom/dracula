@@ -160,3 +160,13 @@ func TestRunLoadgenOpenMode(t *testing.T) {
 		t.Fatalf("open report:\n%s", out.String())
 	}
 }
+func TestParseFlagsDefaultsAndBooleans(t *testing.T) {
+	var errBuf bytes.Buffer
+	cfg, label, err := parseFlags([]string{"-json", "-keepalive=false"}, &errBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.JSONOutput || cfg.KeepAlive || label != cfg.URL || cfg.Mode != ModeClosed {
+		t.Fatalf("defaults = %+v label=%q", cfg, label)
+	}
+}
