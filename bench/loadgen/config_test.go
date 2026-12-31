@@ -72,3 +72,9 @@ func TestOpenIntervalClampsHighRates(t *testing.T) {
 		t.Fatalf("high rate interval = %v", got)
 	}
 }
+func TestDefaultConfigExpectedValues(t *testing.T) {
+	c := DefaultConfig()
+	if c.Mode != ModeClosed || c.Concurrency != 16 || !c.KeepAlive || c.Duration != 10*time.Second {
+		t.Fatalf("defaults = %+v", c)
+	}
+}
