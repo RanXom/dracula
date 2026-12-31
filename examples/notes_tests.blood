@@ -121,3 +121,13 @@ test "notes responses use the JSON content type" {
     let made = app.call(.Post, "/notes", "", r#"{"text":"typed"}"#)?
     assert (made.header("Content-Type") ?? "") == "application/json"
 }
+test "deleting a note removes it from the list" {
+    let app = build_app()
+    defer dracula.App.close(move app)
+    let _ = app.call(.Post, "/notes", "", r#"{"text":"keep"}"#)?
+    let _ = app.call(.Post, "/notes", "", r#"{"text":"drop"}"#)?
+    let _ = app.call(.Delete, "/notes/2")?
+    let list = app.call(.Get, "/notes")?
+    assert list.text().contains("keep")
+    assert !list.text().contains("drop")
+}
