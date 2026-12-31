@@ -1,4 +1,4 @@
-/// Parameter route benchmark fixture on 127.0.0.1:8080.
+/// Parameter route benchmark fixture on 127.0.0.1:8080. `GET /users/{id}` parses a u64 parameter.
 namespace bench.param
 
 fn user(mut c: dracula.Ctx<()>) {

@@ -1,4 +1,5 @@
-/// 4 KiB and 64 KiB response fixtures on 127.0.0.1:8080.
+/// 4 KiB and 64 KiB response fixtures on 127.0.0.1:8080. Both routes build their body per
+/// request so the measurement includes response construction.
 namespace bench.large
 
 fn body_of(size: u64) -> str {

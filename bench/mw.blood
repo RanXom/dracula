@@ -1,4 +1,5 @@
-/// Four-layer middleware benchmark fixture on 127.0.0.1:8080.
+/// Four-layer middleware benchmark fixture on 127.0.0.1:8080. Three no-op layers and one
+/// header-setting layer wrap `GET /plain`.
 namespace bench.mw
 
 fn noop(mut c: dracula.Ctx<()>, move next: dracula.Next<()>) {
