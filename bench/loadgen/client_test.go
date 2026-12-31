@@ -194,3 +194,36 @@ func TestRunClosedReconnectsWhenServerClosesConnection(t *testing.T) {
 		t.Fatalf("server-close handling: %+v", s)
 	}
 }
+func TestRunOpenWithoutKeepAliveStillDelivers(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Mode = ModeOpen
+	cfg.Rate = 200
+	cfg.Concurrency = 2
+	cfg.KeepAlive = false
+	cfg.Timeout = time.Second
+	rec := runOpen(cfg, target, testRequest(t, target), 150*time.Millisecond)
+	s := rec.Summarize()
+	if s.Goodput == 0 || s.Errors != 0 {
+		t.Fatalf("open non-keepalive: %+v", s)
+	}
+}
+
+func TestRunOpenClassifiesTimeouts(t *testing.T) {
+	target, closeFn := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		w.WriteHeader(200)
+	})
+	defer closeFn()
+	cfg := DefaultConfig()
+	cfg.Mode = ModeOpen
+	cfg.Rate = 50
+	cfg.Concurrency = 2
+	cfg.Timeout = 10 * time.Millisecond
+	rec := runOpen(cfg, target, testRequest(t, target), 150*time.Millisecond)
+	s := rec.Summarize()
+	if s.ErrorClasses["timeout"] == 0 {
+		t.Fatalf("expected open-loop timeouts: %+v", s)
+	}
+}
