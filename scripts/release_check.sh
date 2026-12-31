@@ -13,7 +13,6 @@ blood lint .
 blood test .
 ./scripts/hardening.sh
 ./scripts/system.sh
-(cd bench/loadgen && go test ./...)
-python3 bench/test_report.py
-python3 bench/test_tools.py
+./scripts/test_go.sh
+./scripts/test_python.sh
 ./scripts/bench.sh
