@@ -1,4 +1,5 @@
-/// Tiny server with a single-connection cap used by the overload system test.
+/// Tiny server with a single-connection cap used by the overload system test. A second
+/// connection waits or closes while the first stays open.
 namespace example.capped
 
 pub fn main() fails { std.sys.IoError, dracula.BuildError } {

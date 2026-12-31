@@ -1,4 +1,4 @@
-/// Small JSON benchmark fixture on 127.0.0.1:8080.
+/// Small JSON benchmark fixture on 127.0.0.1:8080. `GET /json` encodes a two-field struct.
 namespace bench.json
 
 @derive(Copy, std.Json)
