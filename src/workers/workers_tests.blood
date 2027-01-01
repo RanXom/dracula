@@ -1,0 +1,47 @@
+namespace dracula
+
+test "WorkerConfig maps worker pool and overload settings" {
+    let defaults = WorkerConfig.default()
+    let mapped = defaults.to_http()
+    assert mapped.workers == 0u64
+    assert mapped.offload.max_in_flight == 64u64
+    assert mapped.offload.retry_after_secs == .Some(1u64)
+    assert mapped.max_response_bytes == 0u64
+    let custom = WorkerConfig {
+        workers: 2u64,
+        max_in_flight: 8u64,
+        retry_after_secs: .None,
+        max_response_bytes: 4096u64,
+    }.to_http()
+    assert custom.workers == 2u64
+    assert custom.offload.max_in_flight == 8u64
+    assert custom.offload.retry_after_secs is .None
+    assert custom.max_response_bytes == 4096u64
+}
+
+test "open_worker_pool rejects a count above the task pool limit" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let rejected: bool = try {
+            let pool = open_worker_pool(WorkerConfig { workers: 999_999u64 })?
+            pool.release()
+            false
+        } catch {
+            BuildError.WorkerLimitExceeded { requested, limit } => {
+                assert requested == 999_999u64
+                assert limit >= 1u64
+                true
+            },
+            _ => false,
+        }
+        assert rejected
+    }
+}
+
+test "open_worker_pool creates and releases valid pools with auto and explicit workers" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let auto = open_worker_pool()?
+        auto.release()
+        let explicit = open_worker_pool(WorkerConfig { workers: 1u64, max_in_flight: 2u64 })?
+        explicit.release()
+    }
+}

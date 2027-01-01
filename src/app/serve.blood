@@ -34,6 +34,14 @@ pub fn serve<S: std.Portable>(move app: App<S>) -> () needs { std.sys.Net, std.s
 /// State is released when the app fails to compile, when binding or signal setup
 /// fails, and after the server stops. Runtime traps skip this cleanup.
 pub fn serve_with<S: std.Portable>(move app: App<S>, cfg: Config) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { BuildError, std.sys.IoError } {
+    let cfg_ok: Result<(), BuildError> = try cfg.validate()
+    match cfg_ok {
+        .Ok(_) => (),
+        .Err(err) => {
+            App.close(move app)
+            fail err
+        },
+    }
     let built: Result<(), BuildError> = try app.finish()
     match built {
         .Ok(_) => (),
@@ -64,6 +72,14 @@ pub fn serve_with<S: std.Portable>(move app: App<S>, cfg: Config) -> () needs { 
 /// The caller keeps ownership of `listener` and closes it. `serve_on` has no
 /// signal watcher and no drain; it exists for embedding and real-socket tests.
 pub fn serve_on<S: std.Portable>(listener: std.os.Fd, move app: App<S>, cfg: Config) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BuildError, std.sys.IoError } {
+    let cfg_ok: Result<(), BuildError> = try cfg.validate()
+    match cfg_ok {
+        .Ok(_) => (),
+        .Err(err) => {
+            App.close(move app)
+            fail err
+        },
+    }
     let built: Result<(), BuildError> = try app.finish()
     match built {
         .Ok(_) => (),
