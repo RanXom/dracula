@@ -1,6 +1,6 @@
 # Dracula
 
-Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.4.0`.
+Dracula is a small Express/Hono-style web framework for Blood, built on `pkg/http`'s low-level HTTP/1.1 handler shell. Version `v0.5.0`.
 
 It gives small services the ergonomics of route tables, handlers, middleware, JSON helpers, shared state and graceful shutdown while keeping the framework surface small and bounded. Parsing, deadlines, body limits, framing and drain stay in `pkg/http`.
 
@@ -17,6 +17,9 @@ It gives small services the ergonomics of route tables, handlers, middleware, JS
 - Prebuilt router matching and dispatch with zero steady-state heap allocations once buffers are pooled.
 - Effectful bridge for `pkg/http` `http.App` services derived with `@derive(http.Api)` or written as layers: `serve_effectful`, `serve_effectful_on` and `call_effectful` share Dracula `Config`, SIGINT/SIGTERM drain, statistics-friendly `TestResponse` and mock-service tests.
 - Streaming bridge over `pkg/http` `http.Exchange`: `serve_streaming`/`serve_streaming_on`/`call_streaming` with chunked Pull responses, bounded live SSE queues (`sse_config`), SSE retry formatting, WebSocket 101 handshake helper (`websocket_accept`) and upgrade handoff.
+- Bounded worker lane helpers over `pkg/http` `WorkerPool`: `WorkerConfig`, `open_worker_pool`, `serve_workers` and `serve_workers_on` with queue caps, `503` shedding + `Retry-After`, response-size caps and shared-state rules.
+- In-process `SO_REUSEPORT` shards for pure `App<S>` via `serve_shards`, `serve_shards_until` and `serve_shards_on`, `Config.shards` validation and per-shard state factories.
+- Process-supervisor example with pre-bind readiness probes, crash restart with exponential backoff, SIGHUP rolling restart and SIGTERM cleanup.
 
 ## Quick start
 
@@ -57,6 +60,9 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 - `examples/notes_effect/notes_effect.blood` - file-backed JSON notes using `@derive(http.Api)`, a `NoteStore` service layer needing `std.sys.Fs`, a mock layer test and a wrapping auth layer.
 - `examples/auth/auth.blood` - group-scoped bearer-token middleware on the `/secret` group (routes plus unmatched paths under that prefix).
 - `examples/streaming/streaming.blood` - `/api` group with auth wrapper layer, chunked Pull `/chunks`, live SSE `/events` + `/notify`, slow-client overflow, and WebSocket handshake/echo `/ws`.
+- `examples/workers/workers.blood` - blocking `/api/work` worker route beside inline `/api/inline`, shared `WorkStats` service state, `503` + `Retry-After` queue shedding and body caps.
+- `examples/shards/shards.blood` - four per-shard `App<ShardState>` instances behind one `SO_REUSEPORT` port.
+- `examples/supervisor/` - supervisor + `SO_REUSEPORT` worker server binaries demonstrating crash restart and rolling replacement.
 - `examples/capped/capped.blood` - a one-connection cap used by the overload test.
 
 ### Route groups and named routes
@@ -98,6 +104,35 @@ provide {
 - `dracula.websocket_accept(req) -> Option<http.ResponseHead>` validates the RFC 6455 handshake and builds the 101 head; handoff uses `Outcome.Upgrade` + `on_upgrade` with `pkg/http` `DetachedConn`/`Duplex`/frame codec.
 - Slow SSE clients overflow at the per-stream queue bound and are unsubscribed/closed; `on_close` and `SseHub` cleanup release state. See [docs/public-api.md](docs/public-api.md#streaming-and-real-time-v04) for the exact responsibilities and limits.
 
+### Workers and multi-core serving
+
+Worker offload is opt-in on the `pkg/http` `Exchange` path. The pure `App<S>` dispatch path stays single-threaded per shard.
+
+```blood
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide {
+        std.sys.Host,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.Ticker.None, http.SseHub.None, http.PipeLane.None,
+        WorkStatsMem, WorkHandler, WorkExchange,
+    } {
+        dracula.serve_workers(dracula.Config {}, dracula.WorkerConfig {
+            workers: 1,
+            max_in_flight: 1,
+            retry_after_secs: Option.Some(3),
+            max_response_bytes: 4096,
+        })?
+    }
+}
+```
+
+- `WorkerConfig` maps to `http.WorkerConfig`: `workers: 0` lets pkg/http choose `min(max_in_flight, 4)` bounded by `WorkerPool.max_workers()`; explicit counts above that limit fail `BuildError.WorkerLimitExceeded`. `max_in_flight` caps admitted worker jobs (`0` sheds every worker request with `503`); `retry_after_secs` adds `Retry-After`; `max_response_bytes: 0` uses pkg/http's 16 MiB default.
+- `open_worker_pool(worker)` creates and maps the bounded pool; `serve_workers(cfg, worker)` owns pool startup/close/join around `serve_streaming`, and `serve_workers_on(listener, cfg, worker)` serves a caller-owned listener until scope cancellation. Routes declare `http.BodyPlan.Worker { max_bytes: ... }`; queue-full responses are `503 Service Unavailable` with the configured `Retry-After`.
+- State rules: `http.WorkerHandler` is `shareable` and runs concurrently on worker tasks. Shared mutable state must live behind an explicit synchronized service (`std.sync.Mutex`/`Atomic`/`Shared`), as `WorkStatsMem` does; request locals are per-job. `http.Exchange` hooks (`check_head`, `handle`, `on_send`, `pull`, `on_close`) stay on the reactor thread and `WorkerHandler` must not capture or mutate reactor-owned state.
+- pkg/http currently has no per-response worker timeout or cancellation of a running `WorkerHandler.handle`; `WorkerPool.close` cancels queued jobs and drains started ones. Dracula does not fake this layer; use handler-level timeouts until pkg/http exposes cancellation.
+- In-process shards for pure apps: `serve_shards(cfg, make_app)` binds `cfg.shards` `SO_REUSEPORT` listeners, calls `make_app(shard_id)` and `App.finish()` on each shard task, and stops on SIGINT/SIGTERM. `serve_shards_until(cfg, stop, make_app)` and `serve_shards_on(listeners, stop, make_app, cfg)` expose the same loop for embedding/tests. Each shard is a separate `App<S>` with isolated state; `Config.shards == 0` fails `BuildError.InvalidConfig` before binding.
+- Pure shards have no graceful drain or reload handle (`serve_sharded_until` closes sockets on stop) and cannot use `SseHub`/`WorkerLane`/`Ticker`/`PipeLane`. For multi-core effectful/streaming servers, run multiple processes on one port with `reuseport: true` under a supervisor. `examples/supervisor` shows the POSIX process model: it spawns N workers, waits until each new pid answers `/` before treating it as ready, restarts crashed children with exponential backoff (100 ms doubling to 5 s), rolls all children on SIGHUP (start replacement, verify pid, then SIGTERM old), and terminates children on SIGINT/SIGTERM. `SO_REUSEPORT` is POSIX-only; Windows cannot use this multi-process model.
+
 ### Effectful handlers
 
 Effectful endpoints keep using `pkg/http`'s service/layer model so handlers can access files, clocks, databases or outbound clients through `needs`. Dracula keeps the pure `App<S>` unchanged and adds a small bridge for serving and testing those `http.App` services:
@@ -124,11 +159,11 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 
 ## Repository layout
 
-- `src/app/`, `src/request/`, `src/effectful/` and `src/streaming/` - library modules, with sibling tests beside them.
+- `src/app/`, `src/request/`, `src/effectful/`, `src/streaming/` and `src/workers/` - library modules, with sibling tests beside them.
 - `src/tests/app/` and `src/tests/socket/` - cross-cutting, property and socket test suites.
 - `examples/<name>/` - runnable examples and their tests.
 - `bench/fixtures/` - Blood microbenchmarks and server fixtures; `bench/loadgen/` - Go load generator; `bench/*.py` and `bench/*.sh` - runners and report tools.
-- `scripts/` - check, hardening, system, audit, benchmark and release gates; `tests/system/run.py` - real-binary system suite.
+- `scripts/` - check, hardening, system, audit, benchmark and release gates; `tests/system/run.py` - real-binary system suite; `bench/longrun.py` - pinned-host idle/soak/overload checks.
 - `docs/public-api.md`, `CHANGELOG.md`, `LICENSE` - repository-facing docs.
 
 ## Verification
@@ -152,20 +187,23 @@ blood lint .
 
 Measured on the release host (16 vCPU, shared by server and load generator, 2 s cells, 500 ms warmup):
 
-- Closed-loop keep-alive plain text at concurrency 16: 91,044 req/s, p50 0.142 ms.
-- Raw `pkg/http` Handler baseline: 108,082 req/s. Dracula reaches about 84% of raw Handler goodput and about 86% of `pkg/http` App serving.
+- Closed-loop keep-alive plain text at concurrency 16: 89,713 req/s, p50 0.143 ms.
+- Raw `pkg/http` Handler baseline: 108,384 req/s; `pkg/http` App serving 105,646 req/s. Dracula reaches about 82.8% of raw Handler goodput and about 84.9% of `pkg/http` App serving in this run.
 - Open-loop offered rates of 20k, 40k, 60k and 75k req/s all delivered with zero errors and zero overload drops.
-- In-memory plain dispatch: 1.42 us median. Router match: 6.2 ns static, 23.8 ns parameter, 60.5 ns wildcard.
-- Release fixture binaries are 763 to 971 KiB; the hello example is 899 KiB.
+- In-memory plain dispatch: 1,434 ns median. Router match: 6.15 ns static, 23.72 ns parameter, 60.10 ns wildcard, 12.97 ns miss.
+- Benchmark fixture binaries are 763 to 970 KiB; the streaming example is 1.51 MiB and the workers example 1.31 MiB.
+- Pinned 1-core server (loadgen on a separate core): 1,000 idle keep-alive connections held at RSS 2,888 KiB with fds returning 6 -> 1,006 -> 6; 10-minute soak at 70% of measured peak delivered 13,816,016 of 13,829,663 iterations (99.90%, RSS 2,472-2,488 KiB, fds 6-70, 13,647 client-side scheduler overload drops); 120% offered load recovered to 101.0% of baseline closed-loop goodput with the server alive.
 
 The 90% raw-goodput and 2 us p50-delta targets were missed; see the release notes and full benchmark report in the project docs for the breakdown and open follow-ups.
 
 ## Known limits
 
 - Handlers are pure function pointers and cannot call Blood services directly. Prepare data in `main` or state, or use `pkg/http` layers for effectful work.
-- v0.1 serves cleartext HTTP/1.1 from one reactor thread per process. TLS, HTTP/2, SSE, WebSockets, streaming and static files stay outside.
+- v0.5 serves cleartext HTTP/1.1 with one reactor thread per process or shard. TLS, HTTP/2, static files and persistent WebSocket sessions remain out of scope.
+- Worker routes need the `Exchange` path; pure `App<S>` has no worker offload. pkg/http exposes no response timeout or running-handler cancellation yet.
+- Pure `App<S>` shards have per-shard state and no drain/reload handle; multi-core effectful/streaming serving uses separate processes with `reuseport: true` (POSIX only).
 - One global `max_body` applies on the raw handler path; per-route body limits are not available.
-- Runtime traps exit with status 101 and skip drain; run servers under a supervisor.
+- Runtime traps exit with status 101 and skip drain; run servers under a supervisor (see `examples/supervisor`).
 - `Next.run` is one-shot by convention; calling it twice runs the rest of the chain twice.
 - `App` is linear. In tests, place `defer App.close(move app)` right after `App.new` so early `?` returns release state.
 - Route groups, cookies, custom 404/405 handlers and configuration reload are post-v0.1 work.

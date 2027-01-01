@@ -262,11 +262,12 @@ let cfg = dracula.Config {
     write_ms: 30_000,
     drain_ms: 5_000,
     reuseport: false,
+    shards: 1,                   // serve_shards listeners; 0 fails BuildError.InvalidConfig
 }
 dracula.serve_with(app, cfg)?
 ```
 
-Constants: `dracula.LOOPBACK` (`127.0.0.1` as host-order IPv4 `u32`) and `dracula.ANY_ADDR` (`0.0.0.0`). Defaults match `pkg/http` where one exists. `reuseport` maps to `SO_REUSEPORT` listener configuration. `queue_at_cap` stays out until benchmarks compare close-on-cap with accept pause.
+Constants: `dracula.LOOPBACK` (`127.0.0.1` as host-order IPv4 `u32`) and `dracula.ANY_ADDR` (`0.0.0.0`). Defaults match `pkg/http` where one exists. `reuseport` maps to `SO_REUSEPORT` listener configuration. `Config.validate(cfg)` rejects `shards == 0` with `BuildError.InvalidConfig { message }`; all Dracula serve entry points call it before binding. `shards` is consumed by `serve_shards`/`serve_shards_until` (and is ignored by the caller-owned `serve_shards_on`). `queue_at_cap` stays out until benchmarks compare close-on-cap with accept pause.
 
 Hard limits from `pkg/http` that stay fixed: 8 KiB head, 32 header fields, 4 KiB pooled read buffers, 256 KiB outbound pipeline buffer, 5 s default drain, and 2 s linger. Raising head limits means using `pkg/http` directly.
 
@@ -340,7 +341,7 @@ provide {
 }
 ```
 
-- `dracula.serve_streaming(cfg = Config.default()) -> () needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { BuildError, std.sys.IoError }` precompiles routes, maps `RouteConflict` to `BuildError` before binding, binds `Config.addr:port` (reuseport and limits mapped), watches SIGINT/SIGTERM and drains with `Config.drain_ms`; SIGHUP reload stays pkg/http's `BoundServer` behavior.
+- `dracula.serve_streaming(cfg = Config.default()) -> () needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { BuildError, std.sys.IoError }` precompiles routes, maps `RouteConflict` to `BuildError` before binding, binds `Config.addr:port` (reuseport and limits mapped), watches SIGINT/SIGTERM/SIGHUP and drains with `Config.drain_ms`; SIGHUP is passed to pkg/http's `BoundServer` reload hook (routes recompile against the same static tables).
 - `dracula.serve_streaming_on(listener, cfg = Config.default()) -> () needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BuildError, std.sys.IoError }` serves a caller-owned listener until scope cancellation or drain.
 - `dracula.call_streaming(req: http.TestReq, cfg = Config.default()) -> http.TestRes needs { http.Exchange } fails { BuildError }` answers one synthetic request through pkg/http's single-shot exchange pipeline (buffered and one-pull streams); live SSE/WebSocket loops need a real listener or `BoundServer`.
 - Routes are registered on `http.RouterBuilder`: `b.push_prefix("/api")` for a group prefix, `b.add(method, pattern, id)` for replies and Pull, `b.add_stream(method, pattern, id)` for SSE (`RouteKind.Sse`), and `b.add(..., RoutePolicy { route_kind: RouteKind.Upgrade })` for upgrades. Registration order is the route order; prefix validation and route conflict messages are pkg/http's.
@@ -372,6 +373,68 @@ pkg/http exposes incremental request reads only at the raw `http.Conn` shell (`b
 - Pull response framing/backpressure queues, SSE headers, event/data sanitization, heartbeat comments, queue bounds and close reasons, `SseHub` storage/wake/cleanup, drain and listener ownership.
 - WebSocket upgrade request validation, 101 flush, `DetachedConn` lifecycle, frame codec validation/encoding; TLS/H2 endpoints remain pkg/http.
 
+## Workers and multi-core serving (v0.5)
+
+v0.5 adds bounded worker offload on the `http.Exchange` path, in-process `SO_REUSEPORT` shards for pure `App<S>`, and a runnable process-supervisor example. The pure `App<S>` dispatch and `Ctx`/`Next` model are unchanged.
+
+### Worker lane
+
+```blood
+dracula.serve_workers(
+    dracula.Config.default(),
+    dracula.WorkerConfig {
+        workers: 2,
+        max_in_flight: 8,
+        retry_after_secs: Option.Some(3),
+        max_response_bytes: 4096,
+    },
+)?
+```
+
+- `dracula.WorkerConfig` fields: `workers: u64 = 0` (0 lets pkg/http choose min(max_in_flight, 4) bounded by `WorkerPool.max_workers()`), `max_in_flight: u64 = 64` (admission cap; 0 sheds every worker request), `retry_after_secs: Option<u64> = Option.Some(1)` (header on queue-full `503 Service Unavailable`; `.None` omits it), `max_response_bytes: u64 = 0` (0 uses pkg/http's 16 MiB default). `WorkerConfig.default()` and `WorkerConfig.to_http()` expose the mapped defaults.
+- `dracula.open_worker_pool(worker = WorkerConfig.default()) -> http.WorkerPool needs { std.tasks.Tasks } fails { BuildError }` creates a pool and maps `http.WorkerLimitExceeded` to `BuildError.WorkerLimitExceeded { requested, limit }`; callers own the pool lifecycle (share/release, run in a task, close before joining).
+- `dracula.serve_workers(cfg = Config.default(), worker = WorkerConfig.default()) -> ()` requires the caller to provide `http.Exchange`, `http.WorkerHandler`, `http.Ticker`, `http.SseHub`, `http.PipeLane`, `std.tasks.Tasks` (use `PoolTasks`) and host Net/Poll/Clock/Signals services. It validates `Config`, opens signals before worker tasks, owns pool startup/close/join, and serves through `serve_streaming`; SIGHUP reload, route-conflict mapping, drain and bind semantics match `serve_streaming`.
+- `dracula.serve_workers_on(listener, cfg = Config.default(), worker = WorkerConfig.default()) -> ()` does the same on a caller-owned listener until scope cancellation or drain; the caller keeps and closes `listener`.
+- Worker routes use `http.BodyPlan.Worker { max_bytes: ... }` in an `http.Exchange` `routes` table. Queue-full responses are `503` with optional `Retry-After`; `max_response_bytes` rejects oversized serialized replies. Worker outcomes follow pkg/http rules (`Reply` may keep-alive; `Sse`/`Pull`/`Pipe` close or stream; `Upgrade` is 501).
+- State sharing: `http.WorkerHandler` is `shareable` and runs concurrently on worker tasks. Shared mutable state must be an explicit synchronized service (`std.sync.Mutex`, `std.sync.Atomic`, `std.sync.Shared`) provided into the handler, as in `examples/workers` `WorkStatsMem`; request bodies/locals are per-job. `http.Exchange` hooks (`check_head`, `handle`, `on_send`, `pull`, `on_close`, router/stateful layer fields) run on the single reactor thread and must stay off `WorkerHandler`; do not capture or mutate reactor-owned state from a worker handler. `WorkerLane.in_flight()` exposes the current admitted count on the reactor side.
+- Limits: pkg/http has no per-response worker timeout or cancellation of a running `WorkerHandler.handle`; pool close/drain cancels queued jobs and waits for started handlers. Dracula exposes no fake timeout; implement cooperative timeouts inside handlers until pkg/http supports cancellation. Pool workers are single reactor-owned (`WorkerPool.claim_reactor`), so one pool cannot be shared by multiple shard reactors.
+
+### In-process shards for pure apps
+
+```blood
+priv fn make_app(sid: u64) -> dracula.App<ShardState> {
+    let app = dracula.App.new(ShardState { sid, hits: 0 })
+    app.get("/", home)
+    app
+}
+
+dracula.serve_shards(dracula.Config { shards: 4 }, make_app)?
+```
+
+- `dracula.serve_shards(cfg, make_app: fn(u64) -> App<S>) -> ()` binds `cfg.shards` `SO_REUSEPORT` listeners (or one plain listener when `shards == 1`), calls `make_app(shard_id)` and `App.finish()` on each shard task, and runs one `pkg/http` reactor per shard. `Config.shards == 0` fails `BuildError.InvalidConfig` before binding; route conflicts fail before binding via a prevalidation `App` pass. Each shard owns a separate `App<S>` and state, so state is per-shard and construction should be deterministic (state cannot be shared across pure `App` shards through `App<S>`).
+- `dracula.serve_shards_until(cfg, stop: std.sync.Atomic<bool>, make_app, idle_poll_ms = 25) -> () fails { BuildError, std.sys.IoError }` stops when `stop` is set, the enclosing task scope is cancelled, or a shard fails; each shard checks every `idle_poll_ms`.
+- `dracula.serve_shards_on(listeners: http.ListenerShards, stop, make_app, cfg = Config.default(), idle_poll_ms = 25) -> ()` serves caller-owned sharded listeners and leaves `listeners.close()` to the caller (useful for embedding/tests and ephemeral port discovery via `listeners.port`).
+- `serve_shards` opens the signal watcher before shard tasks, polls its descriptor in a watcher task, and maps SIGINT/SIGTERM to the shared stop flag; SIGHUP is not a reload hook for pure shards. Pure shards have no graceful drain or reload handle: stopping closes accepted sockets immediately. They also cannot carry `SseHub`, `WorkerLane`, `Ticker` or `PipeLane`; use `http.Exchange`/`serve_streaming`/`serve_workers` or multiple processes when those are needed.
+- The pure shard state is isolated even when one state type has counters: each shard has its own `Shared<Mutex<S>>`. `examples/shards` demonstrates four independent shard apps behind one port.
+
+### Supervisor process model
+
+`examples/supervisor` contains two entries: `example.supervisor_server.main` (a pure `App<()>` server binding `Config { port, reuseport: true, drain_ms: 1000 }` and returning its pid) and `example.supervisor.main` (the supervisor). Build and run:
+
+```sh
+blood build example.supervisor_server.main --release -o worker
+blood build example.supervisor.main --release -o supervisor
+./supervisor ./worker 8080 2
+```
+
+- The supervisor opens SIGINT/SIGTERM/SIGHUP before spawning, starts the requested workers (1 to 8; default 2), and probes `GET /` on the shared port until each new child pid answers before considering it ready (no ready-before-bind race). Children bind the shared port themselves with `reuseport: true`; Linux `SOCK_CLOEXEC` listeners are not inherited across processes.
+- Crashed children are reaped/closed and restarted with exponential backoff starting at 100 ms and capping at 5 s. SIGHUP performs a rolling restart: for each running child, spawn a replacement, wait until the replacement pid answers, then SIGTERM the old child and reap it. SIGINT/SIGTERM sends SIGTERM to all children, waits up to 3 s, then aborts any straggler and exits 0.
+- `SO_REUSEPORT` is POSIX-only (Windows fails with `ENOPROTOOPT`); the supervisor example is not a Windows multi-process model. This is a reference process pattern, not a library API; application wiring stays in the child binary (examples/workers or a custom Exchange server).
+
+### Long-run and overload checks
+
+`bench/longrun.py` drives the pinned-host checks with a release `bench.plain` fixture and Go loadgen: 1,000 idle keep-alive connections for RSS/fd measurement, a ten-minute below-capacity soak with per-second RSS/fd samples, and a 120% offered-load open-loop window followed by closed-loop recovery. Server and client are pinned to separate cores with `taskset` when available; raw JSON samples live under `dracula-docs/benchmarks/raw/v0.5.0` and the release report records the measured values and misses. Windows/POSIX host differences and fd limits (`ulimit -n`) are recorded with the run.
+
 ## Escape hatches and limits
 
 ### Service-backed handlers (database, files, clock, outbound HTTP)
@@ -390,10 +453,11 @@ This boundary is a v0.2 product decision, not an oversight.
 
 - HTTP/2, TLS 1.3, SSE, WebSockets, request streaming, response streaming, large upload spooling.
 - Typed `@derive(http.Api)` services, OpenAPI, typed clients.
-- Multi-shard worker pools with `WorkerPool` / `BodyPlan.Worker`, `BoundServer` reload, and server handles.
+- Custom sharded `http.Exchange`/`http.App` layouts (services are monomorphic; Dracula's built-in shards cover pure `App<S>` and the supervisor example covers process-per-shard Exchange servers).
+- Per-response worker timeouts or cancellation of running worker handlers (pkg/http has no hook yet); custom `Outcome`/`BodyPlan.Pipe` or BoundServer reload/server-handle workflows.
 - Per-route body limits and custom body plans.
 
-Dracula v0.4 covers the pure route table, effectful `http.App` bridge and an `http.Exchange` streaming bridge. Live request-body streaming, persistent WebSocket sessions, workers and broader protocol features remain follow-ups.
+Dracula v0.5 covers the pure route table, effectful `http.App` bridge, `http.Exchange` streaming bridge, bounded worker lane wrappers, pure `App<S>` shards and a supervisor example. Live request-body streaming, persistent WebSocket sessions, worker response timeouts/handler cancellation, sharded Exchange helpers and broader protocol features remain follow-ups.
 
 ## Naming and style
 

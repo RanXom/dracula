@@ -17,11 +17,12 @@ The plan, research and decision log live outside this repository in `/home/ranxo
 - `src/test_response.blood` - in-memory response and `App.call` seam with its test file.
 - `src/effectful/` - effectful bridge helpers (`serve_effectful`, `serve_effectful_on`, `call_effectful`) and tests over `pkg/http` `http.App` services.
 - `src/streaming/` - streaming bridge helpers (`serve_streaming`, `serve_streaming_on`, `call_streaming`, `sse_config`, `sse_retry`, `websocket_accept`) and tests over `pkg/http` `http.Exchange` layers.
+- `src/workers/` - bounded worker lane helpers (`WorkerConfig`, `open_worker_pool`, `serve_workers`, `serve_workers_on`) and pure `App<S>` shard helpers (`serve_shards`, `serve_shards_until`, `serve_shards_on`) with tests.
 - `src/tests/app/` - cross-cutting unit, property, abuse and allocation tests.
 - `src/tests/socket/` - socket tests and test-only socket helper.
-- `examples/<name>/<name>.blood` - hello, notes, notes_effect, auth, streaming and capped examples. Each has a `main` entry (`example.<name>.main`); tests stay beside their example.
+- `examples/<name>/<name>.blood` - hello, notes, notes_effect, auth, streaming, workers, shards, supervisor and capped examples. Each has a `main` entry (`example.<name>.main`, plus `example.supervisor_server.main`); tests stay beside their example.
 - `bench/fixtures/` - Blood microbenchmarks and server fixture binaries (entries `bench.<name>.main` and `dracula.bench.*`).
-- `bench/loadgen/` - Go loadgen module. `bench/*.py` and `bench/*.sh` are the runners and report tools.
+- `bench/loadgen/` - Go loadgen module. `bench/*.py` and `bench/*.sh` are the runners and report tools; `bench/longrun.py` runs pinned-host idle, soak and overload checks.
 - `tests/system/run.py` - builds examples and runs real-binary system scenarios.
 - `scripts/check.sh`, `scripts/system.sh`, `scripts/hardening.sh`, `scripts/audit.sh`, `scripts/bench.sh`, `scripts/release_check.sh` - common gates.
 
