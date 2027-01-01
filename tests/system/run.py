@@ -399,6 +399,31 @@ def scenario_notes(binary):
         expect(rc == 0, f"notes SIGTERM rc {rc} {err!r}")
 
 
+def scenario_notes_effect(binary):
+    with Server(binary) as srv:
+        status, _, body = request("GET", "/notes")
+        expect(status == 200 and body == b"[]", f"effectful empty notes {status} {body!r}")
+        status, _, body = request("POST", "/notes", {"Content-Type": "application/json"}, b'{"text":"alpha"}')
+        expect(status == 201, f"effectful create {status} {body!r}")
+        made = json.loads(body)
+        expect(made["id"] == 1 and made["text"] == "alpha", f"effectful note body {made!r}")
+        status, _, body = request("GET", "/notes/1")
+        expect(status == 200 and json.loads(body)["text"] == "alpha", f"effectful get {status} {body!r}")
+        status, _, _ = request("GET", "/notes/99")
+        expect(status == 404, f"effectful missing status {status}")
+        status, _, _ = request("POST", "/notes", {"Content-Type": "application/json"}, b'{"text":"   "}')
+        expect(status == 400, f"effectful blank status {status}")
+        status, _, _ = request("POST", "/notes", {"Content-Type": "application/json"}, b"not json")
+        expect(status == 422, f"effectful bad JSON status {status}")
+        status, headers, _ = request("DELETE", "/notes/1")
+        expect(status == 405 and "GET" in headers.get("Allow", ""), f"effectful 405 {status} {headers}")
+        status, _, body = request("GET", "/notes")
+        expect(status == 200 and b"alpha" in body, f"effectful list {status} {body!r}")
+        rc, _, err = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"effectful SIGTERM rc {rc} {err!r}")
+        print("system: notes_effect ok")
+
+
 def scenario_auth(binary):
     with Server(binary) as srv:
         status, headers, body = request("GET", "/secret")
@@ -422,6 +447,8 @@ def main():
     notes = build("example.notes.main", "notes")
     scenario_notes(notes)
     print("system: notes ok")
+    notes_effect = build("example.notes_effect.main", "notes_effect")
+    scenario_notes_effect(notes_effect)
     auth = build("example.auth.main", "auth")
     scenario_auth(auth)
     print("system: auth ok")
