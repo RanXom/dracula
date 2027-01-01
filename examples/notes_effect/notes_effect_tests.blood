@@ -1,0 +1,133 @@
+namespace example.notes_effect
+
+priv struct MockNotes {
+    notes: Vec<Note>,
+    next_id: u64,
+}
+
+layer NoteStoreMem: NoteStore {
+    let state: std.sync.Shared<std.sync.Mutex<MockNotes>> = std.sync.Shared.new_mutex<MockNotes>(MockNotes { notes: [], next_id: 1 })
+
+    fn list() -> Vec<Note> fails { StoreError } {
+        std.sync.Shared.with_mutex(state, { s => s.notes.clone() })
+    }
+
+    fn get(id: u64) -> Note fails { std.NotFound, StoreError } {
+        let found: Option<Note> = std.sync.Shared.with_mutex(state, { s => {
+            let out: Option<Note> = .None
+            for note in s.notes {
+                if note.id == id {
+                    out = .Some(note.clone())
+                }
+            }
+            out
+        } })
+        match found {
+            .Some(note) => note,
+            .None => fail std.NotFound {},
+        }
+    }
+
+    fn add(note: NewNote) -> Note fails { StoreError } {
+        if note.text.trim().len() == 0 {
+            fail StoreError.Invalid
+        }
+        std.sync.Shared.with_mutex(state, { mut s => {
+            let id = s.next_id
+            s.next_id += 1
+            let made = Note { id, text: note.text.clone() }
+            s.notes.push(made.clone())
+            made
+        } })
+    }
+}
+
+layer RequireToken: http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.header("X-Api-Key") is .None {
+            return http.Response.status(401)
+        }
+        http.App.handle(mut req)
+    }
+}
+
+test "effectful notes work in memory with a mock store" {
+    provide { NoteStoreMem, NotesApiLive, NotesApi.Http.App } {
+        let empty = dracula.call_effectful(.Get, "/notes")?
+        assert empty.status() == 200
+        assert empty.text() == "[]"
+
+        let made = dracula.call_effectful(.Post, "/notes", "Content-Type: application/json\r\n", r#"{"text":"alpha"}"#)?
+        assert made.status() == 201
+        let note: Note = made.json<Note>()?
+        assert note.id == 1
+        assert note.text == "alpha"
+
+        let list = dracula.call_effectful(.Get, "/notes")?
+        assert list.text().contains(r#""text":"alpha""#)
+
+        let one = dracula.call_effectful(.Get, "/notes/1")?
+        assert one.status() == 200
+        let fetched: Note = one.json<Note>()?
+        assert fetched.text == "alpha"
+
+        let missing = dracula.call_effectful(.Get, "/notes/99")?
+        assert missing.status() == 404
+
+        let blank = dracula.call_effectful(.Post, "/notes", "Content-Type: application/json\r\n", r#"{"text":"   "}"#)?
+        assert blank.status() == 400
+
+        let bad = dracula.call_effectful(.Post, "/notes", "Content-Type: application/json\r\n", "not json")?
+        assert bad.status() == 422
+
+        let wrong = dracula.call_effectful(.Delete, "/notes/1")?
+        assert wrong.status() == 405
+        let allow = wrong.header("Allow") ?? ""
+        assert allow.contains("GET")
+        assert allow.contains("HEAD")
+        assert !allow.contains("DELETE")
+    }
+}
+
+test "file-backed notes persist through MemFs" {
+    provide { std.sys.MemFs, NoteStoreFile, NotesApiLive, NotesApi.Http.App } {
+        let made = dracula.call_effectful(.Post, "/notes", "Content-Type: application/json\r\n", r#"{"text":"stored"}"#)?
+        assert made.status() == 201
+        let note: Note = made.json<Note>()?
+        assert note.id == 1
+
+        let second = dracula.call_effectful(.Post, "/notes", "Content-Type: application/json\r\n", r#"{"text":"second"}"#)?
+        assert second.status() == 201
+        let second_note: Note = second.json<Note>()?
+        assert second_note.id == 2
+
+        let list = dracula.call_effectful(.Get, "/notes")?
+        assert list.text().contains("stored")
+        assert list.text().contains("second")
+
+        let one = dracula.call_effectful(.Get, "/notes/1")?
+        assert one.status() == 200
+        let fetched: Note = one.json<Note>()?
+        assert fetched.text == "stored"
+
+        let missing = dracula.call_effectful(.Get, "/notes/99")?
+        assert missing.status() == 404
+    }
+}
+
+test "wrapped effectful middleware layer runs before routes" {
+    provide { NoteStoreMem, NotesApiLive, NotesApi.Http.App, RequireToken } {
+        let denied = dracula.call_effectful(.Get, "/notes")?
+        assert denied.status() == 401
+
+        let allowed = dracula.call_effectful(.Get, "/notes", "X-Api-Key: ok\r\n")?
+        assert allowed.status() == 200
+
+        let unknown = dracula.call_effectful(.Get, "/missing", "X-Api-Key: ok\r\n")?
+        assert unknown.status() == 404
+    }
+}

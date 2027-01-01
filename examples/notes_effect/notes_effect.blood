@@ -1,0 +1,137 @@
+/// File-backed JSON notes API over the effectful `http.App` bridge. The service layer reads and
+/// writes `notes.json` through `std.sys.Fs`; tests replace the layer with a mock store or MemFs.
+namespace example.notes_effect
+
+@derive(std.Json, Eq, Show)
+pub struct Note {
+    id: u64,
+    text: str,
+}
+
+@derive(std.Json)
+pub struct NewNote {
+    text: str,
+}
+
+@derive(Copy, Eq, Show)
+pub enum StoreError {
+    Io,
+    BadData,
+    Invalid,
+}
+
+impl http.Status for StoreError {
+    fn status(e: StoreError) -> u16 {
+        match e {
+            StoreError.Io => 500,
+            StoreError.BadData => 500,
+            StoreError.Invalid => 400,
+        }
+    }
+}
+
+service NoteStore {
+    fn list() -> Vec<Note> fails { StoreError }
+    fn get(id: u64) -> Note fails { std.NotFound, StoreError }
+    fn add(note: NewNote) -> Note fails { StoreError }
+}
+
+priv const NOTES_PATH: str = "notes.json"
+
+priv fn load_notes() -> Vec<Note> needs { std.sys.Fs } fails { StoreError } {
+    let exists: bool = try {
+        std.sys.Fs.exists(NOTES_PATH)?
+    } catch {
+        std.sys.IoError { .. } => fail StoreError.Io,
+    }
+    if !exists {
+        let empty: Vec<Note> = []
+        return empty
+    }
+    let text: str = try {
+        std.sys.Fs.read_text(NOTES_PATH)?
+    } catch {
+        std.sys.IoError { .. } => fail StoreError.Io,
+        std.Malformed { .. } => fail StoreError.BadData,
+    }
+    try {
+        std.json.decode<Vec<Note>>(text)?
+    } catch {
+        std.json.Bad { .. } => fail StoreError.BadData,
+    }
+}
+
+priv fn save_notes(notes: Vec<Note>) -> () needs { std.sys.Fs } fails { StoreError } {
+    let text: str = std.json.encode(notes)
+    try {
+        std.sys.Fs.write(NOTES_PATH, std.bytes.of_str(text))?
+    } catch {
+        std.sys.IoError { .. } => fail StoreError.Io,
+    }
+}
+
+layer NoteStoreFile: NoteStore needs { std.sys.Fs } {
+    fn list() -> Vec<Note> fails { StoreError } {
+        load_notes()?
+    }
+
+    fn get(id: u64) -> Note fails { std.NotFound, StoreError } {
+        let notes = load_notes()?
+        for note in notes {
+            if note.id == id {
+                return note.clone()
+            }
+        }
+        fail std.NotFound {}
+    }
+
+    fn add(note: NewNote) -> Note fails { StoreError } {
+        if note.text.trim().len() == 0 {
+            fail StoreError.Invalid
+        }
+        let notes = load_notes()?
+        let next_id: u64 = 1
+        for existing in notes {
+            if existing.id >= next_id {
+                next_id = existing.id + 1
+            }
+        }
+        let made = Note { id: next_id, text: note.text.clone() }
+        notes.push(made.clone())
+        save_notes(notes)?
+        made
+    }
+}
+
+@derive(http.Api)
+service NotesApi {
+    @http.get(path: "/notes")
+    fn list() -> Vec<Note> fails { StoreError }
+
+    @http.get(path: "/notes/{id}")
+    fn get(id: u64) -> Note fails { std.NotFound, StoreError }
+
+    @http.post(path: "/notes", status: 201)
+    @http.body(note)
+    fn add(note: NewNote) -> Note fails { StoreError }
+}
+
+layer NotesApiLive: NotesApi needs { NoteStore } {
+    fn list() -> Vec<Note> fails { StoreError } {
+        NoteStore.list()?
+    }
+
+    fn get(id: u64) -> Note fails { std.NotFound, StoreError } {
+        NoteStore.get(id)?
+    }
+
+    fn add(note: NewNote) -> Note fails { StoreError } {
+        NoteStore.add(note)?
+    }
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    provide { std.sys.Host, NoteStoreFile, NotesApiLive, NotesApi.Http.App } {
+        dracula.serve_effectful()?
+    }
+}
