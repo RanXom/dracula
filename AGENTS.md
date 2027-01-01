@@ -8,13 +8,19 @@ The plan, research and decision log live outside this repository in `/home/ranxo
 - Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for topics.
 - `blood check .` and `blood test .` auto-sync disk edits. `blood lint .` runs the lint rules allowed by `blood-lint.json`.
 - Keep compiler and test workers bounded: `BLOOD_JOBS=4 BLOOD_THREADS=4 MAKEFLAGS=-j4 GOMAXPROCS=4` (the scripts default to this).
-- `blood test` targets that need sockets use `std.sys.Net.Live`/`PoolTasks`; see `src/socket_tests.blood`.
+- `blood test` targets that need sockets use `std.sys.Net.Live`/`PoolTasks`; see `src/tests/socket/socket_tests.blood`.
 
 ## Layout
 
-- `src/` - library modules and sibling `*_tests.blood` files. Public API lives under namespace `dracula`.
-- `examples/` - hello, notes, auth and capped examples. Each has a `main` entry (`example.<name>.main`).
-- `bench/` - Blood microbenchmarks and fixtures, Go loadgen in `bench/loadgen`, Python runners (`run_case.py`, `run_suite.py`, `compare.py`, `report.py`).
+- `src/app/` - core app, dispatch, config, errors, next, adapter and serve modules with sibling `*_tests.blood` files.
+- `src/request/` - request context, decoding and query helpers with sibling tests.
+- `src/test_response.blood` - in-memory response and `App.call` seam with its test file.
+- `src/effectful/` - effectful bridge helpers (`serve_effectful`, `serve_effectful_on`, `call_effectful`) and tests over `pkg/http` `http.App` services.
+- `src/tests/app/` - cross-cutting unit, property, abuse and allocation tests.
+- `src/tests/socket/` - socket tests and test-only socket helper.
+- `examples/<name>/<name>.blood` - hello, notes, notes_effect, auth and capped examples. Each has a `main` entry (`example.<name>.main`); tests stay beside their example.
+- `bench/fixtures/` - Blood microbenchmarks and server fixture binaries (entries `bench.<name>.main` and `dracula.bench.*`).
+- `bench/loadgen/` - Go loadgen module. `bench/*.py` and `bench/*.sh` are the runners and report tools.
 - `tests/system/run.py` - builds examples and runs real-binary system scenarios.
 - `scripts/check.sh`, `scripts/system.sh`, `scripts/hardening.sh`, `scripts/audit.sh`, `scripts/bench.sh`, `scripts/release_check.sh` - common gates.
 

@@ -9,4 +9,4 @@ export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 export GOMAXPROCS="${GOMAXPROCS:-4}"
 ./scripts/audit.sh
 blood test . --seeds 0:32
-blood test src/property_tests.blood --fuzz 2s
+blood test src/tests/app/property_tests.blood --fuzz 2s
