@@ -15,9 +15,10 @@ The plan, research and decision log live outside this repository in `/home/ranxo
 - `src/app/` - core app, dispatch, config, errors, next, adapter and serve modules with sibling `*_tests.blood` files.
 - `src/request/` - request context, decoding and query helpers with sibling tests.
 - `src/test_response.blood` - in-memory response and `App.call` seam with its test file.
+- `src/effectful/` - effectful bridge helpers (`serve_effectful`, `serve_effectful_on`, `call_effectful`) and tests over `pkg/http` `http.App` services.
 - `src/tests/app/` - cross-cutting unit, property, abuse and allocation tests.
 - `src/tests/socket/` - socket tests and test-only socket helper.
-- `examples/<name>/<name>.blood` - hello, notes, auth and capped examples. Each has a `main` entry (`example.<name>.main`); notes/auth tests stay beside their example.
+- `examples/<name>/<name>.blood` - hello, notes, notes_effect, auth and capped examples. Each has a `main` entry (`example.<name>.main`); tests stay beside their example.
 - `bench/fixtures/` - Blood microbenchmarks and server fixture binaries (entries `bench.<name>.main` and `dracula.bench.*`).
 - `bench/loadgen/` - Go loadgen module. `bench/*.py` and `bench/*.sh` are the runners and report tools.
 - `tests/system/run.py` - builds examples and runs real-binary system scenarios.
