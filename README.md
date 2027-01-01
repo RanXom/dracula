@@ -50,9 +50,18 @@ pub fn main() fails { std.sys.IoError, dracula.BuildError } {
 
 `package.blood` declares the `dracula` package, its capabilities and the `http` dependency. Other examples:
 
-- `examples/notes.blood` - in-memory JSON notes CRUD with validation and 400/404/405/422 outcomes.
-- `examples/auth.blood` - bearer-token middleware guarding every route.
-- `examples/capped.blood` - a one-connection cap used by the overload test.
+- `examples/notes/notes.blood` - in-memory JSON notes CRUD with validation and 400/404/405/422 outcomes.
+- `examples/auth/auth.blood` - bearer-token middleware guarding every route.
+- `examples/capped/capped.blood` - a one-connection cap used by the overload test.
+
+## Repository layout
+
+- `src/app/` and `src/request/` - library modules, with sibling tests beside them.
+- `src/tests/app/` and `src/tests/socket/` - cross-cutting, property and socket test suites.
+- `examples/<name>/` - runnable examples and their tests.
+- `bench/fixtures/` - Blood microbenchmarks and server fixtures; `bench/loadgen/` - Go load generator; `bench/*.py` and `bench/*.sh` - runners and report tools.
+- `scripts/` - check, hardening, system, audit, benchmark and release gates; `tests/system/run.py` - real-binary system suite.
+- `docs/public-api.md`, `CHANGELOG.md`, `LICENSE` - repository-facing docs.
 
 ## Verification
 
