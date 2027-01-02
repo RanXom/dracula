@@ -10,6 +10,12 @@ pub enum BuildError {
     RouteConflict { message: str },
     /// More middleware were registered than the fixed chain can hold.
     TooManyMiddleware { max: u64 },
+    /// More group middleware were registered than one group can hold.
+    TooManyGroupMiddleware { group: str, max: u64 },
+    /// More route middleware were registered than one route can hold.
+    TooManyRouteMiddleware { route: str, max: u64 },
+    /// Two named routes share the same name.
+    DuplicateRouteName { name: str },
 }
 
 /// Returns a human-readable explanation of a build failure.
@@ -17,6 +23,9 @@ pub fn BuildError.message(e: BuildError) -> str {
     match e {
         BuildError.RouteConflict { message } => message.clone(),
         BuildError.TooManyMiddleware { max } => "at most $max middleware functions are supported",
+        BuildError.TooManyGroupMiddleware { group, max } => "group '$group' accepts at most $max middleware functions",
+        BuildError.TooManyRouteMiddleware { route, max } => "route $route accepts at most $max middleware functions",
+        BuildError.DuplicateRouteName { name } => "duplicate route name '$name'",
     }
 }
 

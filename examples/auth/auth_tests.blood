@@ -20,13 +20,15 @@ test "a valid bearer token reaches the handler" {
     assert res.text().contains("classified")
 }
 
-test "middleware guards unknown routes too" {
+test "middleware guards unknown routes under the group prefix" {
     let app = build_app("letmein")
     defer dracula.App.close(move app)
-    let res = app.call(.Get, "/not-a-route")?
+    let res = app.call(.Get, "/secret/not-a-route")?
     assert res.status() == 401
-    let authed = app.call(.Get, "/not-a-route", "Authorization: Bearer letmein\r\n")?
+    let authed = app.call(.Get, "/secret/not-a-route", "Authorization: Bearer letmein\r\n")?
     assert authed.status() == 404
+    let outside = app.call(.Get, "/not-a-route")?
+    assert outside.status() == 404
 }
 test "token comparison is exact and outer whitespace is trimmed" {
     let app = build_app("letmein")
