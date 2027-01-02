@@ -1,0 +1,281 @@
+/// In-process SO_REUSEPORT shards for pure `App<S>` handlers. Each shard owns its own
+/// `pkg/http` reactor and Dracula app state on its scoped task.
+namespace dracula
+
+priv enum ShardFailure {
+    Build { err: BuildError },
+    Io { err: std.sys.IoError },
+}
+
+priv fn fail_shard_io(stop: std.sync.Atomic<bool>, move err: std.sys.IoError) -> ShardFailure {
+    let _ = std.sync.Atomic.store(stop, true, std.sync.Ordering.Release)
+    ShardFailure.Io { err }
+}
+
+priv fn run_shard<S: std.Portable>(
+    sid: u64,
+    listener: std.os.BorrowedFd,
+    stop: std.sync.Atomic<bool>,
+    idle_poll_ms: u64,
+    cfg: Config,
+    make_app: fn(u64) -> App<S>,
+) -> ()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { ShardFailure } {
+    if std.sync.Atomic.load(stop, std.sync.Ordering.Acquire) || std.tasks.scope_cancelled() {
+        return
+    }
+    let app: App<S> = make_app(sid)
+    let built: Result<(), BuildError> = try app.finish()
+    match built {
+        .Ok(_) => (),
+        .Err(err) => {
+            App.close(move app)
+            let _ = std.sync.Atomic.store(stop, true, std.sync.Ordering.Release)
+            fail ShardFailure.Build { err }
+        },
+    }
+    let adapter = Adapter { app }
+    defer App.close(move adapter.app)
+    let raw: i32 = listener.raw_fd()
+    let transport = http.SocketTransport { listener: raw }
+    let opened: Result<http.Reactor, std.sys.IoError> = try http.Reactor.open(http_config(cfg), raw, cfg.max_conns)
+    match opened {
+        .Ok(reactor) => {
+            defer { http.Reactor.close_sockets(mut reactor, transport) }
+            let date = http.DateCache.new()
+            let ms: u64 = std.sys.Clock.now() / 1_000_000
+            while !std.sync.Atomic.load(stop, std.sync.Ordering.Acquire) && !std.tasks.scope_cancelled() {
+                let waited: Result<(), std.sys.IoError> = try reactor.wait_capped(ms, idle_poll_ms)
+                match waited {
+                    .Ok(_) => (),
+                    .Err(err) => fail fail_shard_io(stop, move err),
+                }
+                if std.sync.Atomic.load(stop, std.sync.Ordering.Acquire) || std.tasks.scope_cancelled() {
+                    break
+                }
+                let now = date.now()
+                let dispatched: Result<(), std.sys.IoError> = try reactor.dispatch_with_sockets(transport, mut adapter, now)
+                match dispatched {
+                    .Ok(_) => (),
+                    .Err(err) => fail fail_shard_io(stop, move err),
+                }
+                ms = now.ms
+            }
+        },
+        .Err(err) => fail fail_shard_io(stop, move err),
+    }
+}
+
+priv fn join_shards(stop: std.sync.Atomic<bool>, move tasks: Vec<std.tasks.Task<(), ShardFailure>>) -> ()
+    needs { std.tasks.Tasks }
+    fails { ShardFailure } {
+    let first: Option<ShardFailure> = .None
+    for task in move tasks {
+        match std.tasks.Task.join<(), ShardFailure>(move task) {
+            .Ok(_) => (),
+            .Err(failure) => {
+                let _ = std.sync.Atomic.store(stop, true, std.sync.Ordering.Release)
+                if first is .None {
+                    first = .Some(move failure)
+                }
+            },
+        }
+    }
+    match first {
+        .Some(failure) => fail failure,
+        .None => (),
+    }
+}
+
+priv fn run_shard_tasks<S: std.Portable>(
+    listeners: http.ListenerShards,
+    stop: std.sync.Atomic<bool>,
+    make_app: fn(u64) -> App<S>,
+    idle_poll_ms: u64,
+    cfg: Config,
+) -> ()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { ShardFailure } {
+    let borrowed: Vec<std.os.BorrowedFd> = listeners.borrowed()
+    let count: u64 = borrowed.len()
+    let tasks: Vec<std.tasks.Task<(), ShardFailure>> = Vec.new_linear<std.tasks.Task<(), ShardFailure>>()
+    scope {
+        for sid in 0..count {
+            let listener: std.os.BorrowedFd = borrowed[sid]
+            let task: std.tasks.Task<(), ShardFailure> = fork {
+                run_shard<S>(sid, listener, stop, idle_poll_ms, cfg, make_app)?
+            }
+            tasks.push_linear(move task)
+        }
+        join_shards(stop, move tasks)?
+    }
+}
+
+priv fn raise_shard_failure(move failure: ShardFailure) -> () fails { BuildError, std.sys.IoError } {
+    match move failure {
+        ShardFailure.Build { err } => fail err,
+        ShardFailure.Io { err } => fail err,
+    }
+}
+
+priv fn prevalidate_shards<S: std.Portable>(cfg: Config, make_app: fn(u64) -> App<S>) -> () fails { BuildError } {
+    cfg.validate()?
+    let first: App<S> = make_app(0u64)
+    let built: Result<(), BuildError> = try first.finish()
+    match built {
+        .Ok(_) => App.close(move first),
+        .Err(err) => {
+            App.close(move first)
+            fail err
+        },
+    }
+}
+
+/// Serves `make_app(shard_id)`'s pure `App<S>` on caller-owned sharded listeners until `stop`
+/// is true, scope cancellation, or a shard fails. Every shard owns its app and reactor on its own
+/// task, so state is per-shard. Listener ownership stays with the caller.
+///
+/// Shutdown is abrupt, like `serve_on` with scope cancellation: stopping closes open sockets
+/// without a drain. Use the effectful/streaming Exchange path when drain or reload handles are
+/// required.
+pub fn serve_shards_on<S: std.Portable>(
+    listeners: http.ListenerShards,
+    stop: std.sync.Atomic<bool>,
+    make_app: fn(u64) -> App<S>,
+    cfg: Config = Config.default(),
+    idle_poll_ms: u64 = 25u64,
+) -> ()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { BuildError, std.sys.IoError } {
+    cfg.validate()?
+    let outcome: Result<(), ShardFailure> = try run_shard_tasks<S>(listeners, stop, make_app, idle_poll_ms, cfg)
+    match outcome {
+        .Ok(_) => (),
+        .Err(failure) => raise_shard_failure(move failure)?,
+    }
+}
+
+/// Serves a pure `App<S>` across `cfg.shards` SO_REUSEPORT listeners until `stop` is true,
+/// scope cancellation, or a shard error. Each shard calls `make_app(shard_id)` and `finish` on
+/// its own task, so per-shard state is isolated; state construction should be deterministic.
+///
+/// `serve_shards_until` has no graceful drain: stopping closes accepted sockets. Use the
+/// effectful/streaming Exchange path when drain or reload handles are required.
+pub fn serve_shards_until<S: std.Portable>(
+    cfg: Config,
+    stop: std.sync.Atomic<bool>,
+    make_app: fn(u64) -> App<S>,
+    idle_poll_ms: u64 = 25u64,
+) -> ()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { BuildError, std.sys.IoError } {
+    prevalidate_shards<S>(cfg, make_app)?
+    let listeners: http.ListenerShards = http.listen_shards(cfg.addr, cfg.port, cfg.shards)?
+    defer listeners.close()
+    serve_shards_on<S>(listeners, stop, make_app, cfg, idle_poll_ms)?
+}
+
+priv fn watch_signal_fd(
+    sfd: std.os.BorrowedFd,
+    stop: std.sync.Atomic<bool>,
+    done: std.sync.Atomic<bool>,
+) -> ()
+    needs { std.sys.Poll }
+    fails { std.sys.IoError } {
+    let poller: std.sys.Poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let token: std.sys.Token = std.sys.Token { raw: 1u64 }
+    std.sys.Poll.register_fd(mut poller, sfd, token, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(4u64)
+    while !std.sync.Atomic.load(done, std.sync.Ordering.Acquire) {
+        let count: u64 = std.sys.Poll.wait(mut poller, mut events, Option.Some(25_000_000u64))?
+        if count > 0u64 {
+            let _ = std.sync.Atomic.store(stop, true, std.sync.Ordering.Release)
+            break
+        }
+    }
+}
+
+priv fn watch_signal_fallback(stop: std.sync.Atomic<bool>, done: std.sync.Atomic<bool>) -> ()
+    needs { std.sys.Clock } {
+    while !std.sync.Atomic.load(done, std.sync.Ordering.Acquire) && !std.sync.Atomic.load(stop, std.sync.Ordering.Acquire) {
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+}
+
+priv fn drain_pending_signals(signals: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    loop {
+        let got: Result<Option<std.sys.Signal>, std.sys.IoError> = try std.sys.Signals.try_recv(signals)
+        match got {
+            .Ok(.Some(_)) => (),
+            .Ok(.None) => break,
+            .Err(_) => break,
+        }
+    }
+}
+
+/// Serves a pure `App<S>` across `cfg.shards` SO_REUSEPORT listeners until SIGINT/SIGTERM or a
+/// shard fails. Validates routes before binding; the signal watcher is opened before shard tasks
+/// start so Linux worker threads inherit its blocked mask, and one watcher task polls its
+/// descriptor while shard reactors check the shared stop flag.
+pub fn serve_shards<S: std.Portable>(move cfg: Config, make_app: fn(u64) -> App<S>) -> ()
+    needs {
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Signals,
+        std.tasks.Tasks,
+    }
+    fails { BuildError, std.sys.IoError } {
+    prevalidate_shards<S>(cfg, make_app)?
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let sfd: Option<std.os.BorrowedFd> = std.sys.Signals.poll_fd(signals)
+    let listeners: http.ListenerShards = http.listen_shards(cfg.addr, cfg.port, cfg.shards)?
+    defer listeners.close()
+    let stop = std.sync.Atomic.new<bool>(false)
+    let done = std.sync.Atomic.new<bool>(false)
+    let first_failure: Option<ShardFailure> = .None
+    let watch_error: Option<std.sys.IoError> = .None
+    scope {
+        let watcher: std.tasks.Task<(), std.sys.IoError> = fork {
+            match sfd {
+                .Some(fd) => {
+                    let watched: Result<(), std.sys.IoError> = try watch_signal_fd(fd, stop, done)
+                    match watched {
+                        .Ok(_) => (),
+                        .Err(err) => {
+                            let _ = std.sync.Atomic.store(stop, true, std.sync.Ordering.Release)
+                            fail err
+                        },
+                    }
+                },
+                .None => watch_signal_fallback(stop, done),
+            }
+        }
+        let outcome: Result<(), ShardFailure> = try run_shard_tasks<S>(listeners, stop, make_app, 25u64, cfg)
+        let _ = std.sync.Atomic.store(done, true, std.sync.Ordering.Release)
+        let watch_joined: Result<(), std.sys.IoError> = match std.tasks.Task.join<(), std.sys.IoError>(move watcher) {
+            .Ok(_) => .Ok(()),
+            .Err(err) => .Err(err),
+        }
+        match watch_joined {
+            .Ok(_) => (),
+            .Err(err) => watch_error = .Some(move err),
+        }
+        match outcome {
+            .Ok(_) => (),
+            .Err(failure) => first_failure = .Some(move failure),
+        }
+    }
+    drain_pending_signals(signals)
+    match watch_error {
+        .Some(err) => fail err,
+        .None => (),
+    }
+    match first_failure {
+        .Some(failure) => raise_shard_failure(move failure)?,
+        .None => (),
+    }
+}

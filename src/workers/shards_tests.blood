@@ -1,0 +1,139 @@
+namespace dracula
+
+@derive(Copy)
+priv struct ShardState {
+    sid: u64,
+    hits: u64,
+}
+
+priv fn shard_id_handler(mut c: Ctx<ShardState>) {
+    let text: str = std.sync.Shared.with_mutex(c.state, { mut s => {
+        s.hits += 1u64
+        "shard ${s.sid} hits ${s.hits}\n"
+    } })
+    c.text(200u16, move text)
+}
+
+priv fn make_shard_app(sid: u64) -> App<ShardState> {
+    let app = App.new(ShardState { sid, hits: 0 })
+    app.get("/id", shard_id_handler)
+    app
+}
+
+priv fn make_empty_app(_sid: u64) -> App<()> {
+    App.new(())
+}
+
+priv fn make_conflict_app(_sid: u64) -> App<()> {
+    let app = App.new(())
+    app.get("/same", empty_handler)
+    app.get("/same", empty_handler)
+    app
+}
+
+priv fn empty_handler(mut c: Ctx<()>) {
+    c.text(200u16, "ok\n")
+}
+
+priv fn shard_get(port: u16, path: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let request = std.bytes.of_str("GET $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    std.sys.Net.send(fd, request)?
+    let buf = std.bytes.Bytes.with_capacity(256u64)
+    loop {
+        let n = std.sys.Net.recv(fd, mut buf)?
+        if n == 0u64 { break }
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+test "shards reject zero shards before binding" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        let stop = std.sync.Atomic.new<bool>(false)
+        let message: str = try {
+            serve_shards_until<()>(Config { shards: 0 }, stop, make_empty_app)?
+            ""
+        } catch {
+            BuildError.InvalidConfig { message } => message,
+            _ => "other error",
+        }
+        assert message.contains("shards")
+    }
+}
+
+test "shards report route conflicts before binding" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        let busy = http.listen(0u16)?
+        defer std.sys.Net.close_quiet(move busy)
+        let port = std.sys.Net.local_port(busy)?
+        let stop = std.sync.Atomic.new<bool>(false)
+        let message: str = try {
+            serve_shards_until<()>(Config { port, shards: 2 }, stop, make_conflict_app)?
+            ""
+        } catch {
+            BuildError.RouteConflict { message } => message,
+            std.sys.IoError { .. } => "io error",
+            _ => "other error",
+        }
+        assert message.contains("duplicate route GET /same")
+    }
+}
+
+@timeout(ms: 5000)
+test "serve_shards_on answers across per-shard apps and stops on its flag" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        let listeners = http.listen_shards(LOOPBACK, 0u16, 2u64)?
+        defer listeners.close()
+        let port = listeners.port()
+        let stop = std.sync.Atomic.new<bool>(false)
+        scope {
+            let worker: std.tasks.Task<(), std.sys.IoError> = fork {
+                let seen0: bool = false
+                let seen1: bool = false
+                let i: u64 = 0u64
+                while i < 24u64 {
+                    let text: str = shard_get(port, "/id")?
+                    assert text.contains("HTTP/1.1 200 OK")
+                    if text.contains("shard 0 hits ") { seen0 = true }
+                    if text.contains("shard 1 hits ") { seen1 = true }
+                    i += 1u64
+                }
+                assert seen0 && seen1
+                let _ = std.sync.Atomic.store(stop, true, std.sync.Ordering.Release)
+            }
+            let outcome: str = try {
+                serve_shards_on<ShardState>(
+                    listeners,
+                    stop,
+                    make_shard_app,
+                    Config { max_body: 1024, shards: 2 },
+                    10u64,
+                )?
+                "ok"
+            } catch {
+                std.sys.IoError { .. } => "io error",
+                _ => "build error",
+            }
+            let joined = std.tasks.Task.join<(), std.sys.IoError>(move worker)
+            joined?
+            assert outcome == "ok"
+            assert std.sync.Atomic.load(stop, std.sync.Ordering.Acquire)
+        }
+    }
+}

@@ -1,5 +1,35 @@
 # Dracula release notes
 
+## v0.5.0 - 2027-01-02
+
+### What changed
+
+- Added `src/workers/workers.blood`: `WorkerConfig` (workers=0 auto, max_in_flight=64, retry_after_secs=Some(1), max_response_bytes=0 -> pkg/http 16 MiB), `WorkerConfig.default`/`to_http`, `open_worker_pool` mapping `WorkerLimitExceeded` to `BuildError.WorkerLimitExceeded`, plus `serve_workers`/`serve_workers_on` over `pkg/http` `Exchange`/`WorkerPool` with queue-cap `503 Service Unavailable` + optional `Retry-After`, `BodyPlan.Worker` routes, response byte caps, shared-state rules (`WorkerHandler` is `shareable`; shared mutable state uses explicit synchronized services; Exchange hooks stay on the reactor) and pool lifecycle/drain.
+- Added `examples/workers`: blocking `/api/work` worker beside inline `/api/inline`, shared `WorkStats` service, `503` + `Retry-After: 3`, body cap 1024, response cap 4096, queue/overload/drain system coverage and tests.
+- Added `Config.shards: u64 = 1` and `Config.validate` (`shards == 0` fails `BuildError.InvalidConfig`) on all serve entry points.
+- Added `src/workers/shards.blood`: `serve_shards`, `serve_shards_until` and `serve_shards_on` over `pkg/http` `listen_shards`/`Reactor` with per-shard `App<S>` construction, route prevalidation before binding, SO_REUSEPORT listeners, shared stop flag, SIGINT/SIGTERM watcher polling and pre-task signal-mask inheritance; no drain/reload/readiness handle for pure shards and no generic sharded Exchange helper.
+- Added `examples/shards`: four independent per-shard `App<ShardState>` apps behind one port plus system scenario and example test.
+- Added `examples/supervisor`: `example.supervisor` process supervisor + `example.supervisor_server` SO_REUSEPORT worker server with pid-probe readiness (before bind/rolling), crash restart backoff 100 ms doubling to 5 s, SIGHUP rolling restart (start replacement, confirm pid, SIGTERM old), retire-set reap and SIGTERM cleanup; backoff unit test and system scenario (continuous probes during SIGKILL/SIGHUP, stable fds, all pids reaped, exit 0).
+- Fixed streaming/worker signal watchers to include SIGHUP alongside SIGINT/SIGTERM so pkg/http `BoundServer` reload triggers instead of default SIGHUP termination; system streaming scenario verifies serving after SIGHUP.
+- Added `bench/longrun.py`: pinned-host idle keep-alive, 10-minute soak with per-second RSS/fd sampling, and 120% offered-load recovery checks writing raw JSON.
+- Added `.Env` capability to `package.blood` for supervisor/server argument reads; bumped version to `0.5.0`; updated README, `docs/public-api.md`, `AGENTS.md`.
+
+### Verification
+
+- `blood check .`, `blood test .` (**258 tests**, 10 new: config validation, worker pool lifecycle, 3 shard tests, shard example, supervisor backoff plus existing), `blood lint .` 0 findings, `scripts/audit.sh` clean.
+- `scripts/release_check.sh` green: 32-seed hardening, tape fuzz seeds, Go loadgen tests, Python tooling tests, full system suite (workers inline `0.6 ms` + drain reply, shards 4 ids, supervisor fds=4/pids=5, streaming SIGHUP + drain, short soak 19,964 requests RSS 2,476->2,480 KiB), 15 microbenchmarks, smoke 70,497 requests/1 s zero errors RSS 2,344 KiB.
+- Shared-host c=16 comparison: Dracula 89,713 goodput/s vs raw Handler 108,384 (82.8%) and pkg/http App 105,646; p50 0.143 ms vs raw 0.115 ms; p99 0.361 ms vs 0.249 ms. Open-loop 20k/40k/60k/75k offered all zero errors/overload drops. Microbench plain dispatch 1,434 ns; router static 6.15 ns, param 23.72 ns, wildcard 60.10 ns, miss 12.97 ns.
+- Pinned host (server core 0, client core 2): 1,000 idle keep-alive RSS 2,888 KiB (baseline 2,464), fds 6->1,006->6 after close, flat over 15 s. 600 s soak at 70% of 32,928 pinned c16 peak (23,049 offered req/s): 13,816,016/13,829,663 delivered (99.90%), RSS 2,472-2,488 KiB, fds 6-70, server alive/exit 0; 13,647 (0.099%) client-side loadgen scheduler overload drops (strict zero-drop wording partial). 120% overload offered 44,512: delivered 32,375 goodput/s with 121,253 client overload drops, p99 13.327 ms; recovery 37,468 goodput/s (101.0% of 37,094 baseline), server alive/exit 0.
+- Binary sizes: benchmark fixtures 780,640-993,632 bytes (763-970 KiB); examples 633,184-1,587,552 bytes; streaming example 1.51 MiB (about 14 KiB over 1.5 MiB target in this build).
+
+### Known gaps recorded honestly
+
+- pkg/http exposes no per-response worker timeout or cancellation of a running `WorkerHandler.handle`; pool close cancels queued jobs and waits for started handlers. Dracula deliberately ships no fake timeout/cancellation.
+- Pure `App<S>` shards have no graceful drain, reload or readiness handle and cannot use `SseHub`/`WorkerLane`/`Ticker`/`PipeLane`; effectful/streaming multi-core serving uses separate processes. Blood services are monomorphic, so no generic sharded Exchange/http.App helper.
+- Supervisor process model depends on POSIX `SO_REUSEPORT`; Windows is unsupported. Listener descriptors are `SOCK_CLOEXEC`, so children bind the same port themselves.
+- Host `ulimit -n` is 4096; 10,000-connection checks are not runnable here. 30-minute soak and repeated pinned-core runs remain for v0.9. The 90% raw-goodput and 2 us p50-delta targets remain missed.
+- Soak strict zero-error target partial due to 0.099% loadgen scheduler overload drops; all delivered server responses were 200 and RSS/fds stayed flat.
+
 ## v0.4.0 - 2026-12-31
 
 ### What changed

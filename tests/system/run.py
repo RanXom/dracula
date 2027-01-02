@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -578,6 +579,12 @@ def scenario_streaming(binary):
         unauth_ws.close()
         expect(b"HTTP/1.1 401 " in denied and b"101 Switching" not in denied, f"WS auth {denied[:180]!r}")
 
+        # SIGHUP stays live through BoundServer's reload hook instead of killing the process.
+        os.kill(srv.proc.pid, signal.SIGHUP)
+        time.sleep(0.05)
+        status, _, _ = request("GET", "/api/chunks", {"Authorization": "Bearer stream-secret"})
+        expect(status == 200, f"streaming server unhealthy after SIGHUP {status}")
+
         # Drain with an open SSE stream: client gets closed and process exits 0 within drain.
         sse2, _ = open_sse()
         rc, _, err = srv.stop(signal.SIGTERM)
@@ -594,6 +601,275 @@ def scenario_streaming(binary):
         print(f"system: streaming ok, rss={rss_kb} KiB")
 
 
+def scenario_workers(binary):
+    with Server(binary) as srv:
+        status, _, body = request("GET", "/api/stats")
+        expect(status == 200 and body == b"started=0 completed=0\n", f"worker empty stats {status} {body!r}")
+
+        first_result = {}
+
+        def first_work():
+            try:
+                st, hd, bd = request("POST", "/api/work", body="alpha")
+                first_result["status"] = st
+                first_result["body"] = bd
+            except Exception as exc:  # noqa: BLE001
+                first_result["error"] = repr(exc)
+
+        thread = threading.Thread(target=first_work)
+        thread.start()
+        deadline = time.time() + 2.0
+        started = 0
+        while time.time() < deadline:
+            _, _, stats = request("GET", "/api/stats")
+            if stats.startswith(b"started=1"):
+                started = 1
+                break
+            time.sleep(0.01)
+        expect(started == 1, "worker request did not start")
+
+        t0 = time.time()
+        status, _, body = request("GET", "/api/inline", timeout=1.0)
+        inline_ms = (time.time() - t0) * 1000.0
+        expect(status == 200 and body == b"inline\n", f"inline route during worker block {status} {body!r}")
+        expect(inline_ms < 250.0, f"inline route stalled behind worker: {inline_ms:.1f} ms")
+
+        status, headers, body = request("POST", "/api/work", body="beta")
+        expect(status == 503, f"queue-full worker status {status} {body!r}")
+        expect(headers.get("Retry-After") == "3", f"queue-full Retry-After {headers}")
+        expect(body == b"Service Unavailable", f"queue-full body {body!r}")
+
+        thread.join(timeout=3.0)
+        expect(not thread.is_alive(), "blocking worker request did not finish")
+        expect(first_result.get("status") == 200, f"first worker result {first_result}")
+        expect(first_result.get("body") == b"worked alpha 1\n", f"first worker body {first_result}")
+
+        status, _, body = request("GET", "/api/stats")
+        expect(status == 200 and body == b"started=1 completed=1\n", f"worker stats after one {body!r}")
+
+        status, _, body = request("POST", "/api/work", body="gamma")
+        expect(status == 200 and body == b"worked gamma 2\n", f"second worker request {status} {body!r}")
+        status, _, body = request("GET", "/api/stats")
+        expect(body == b"started=2 completed=2\n", f"worker stats after two {body!r}")
+
+        status, _, _ = request("POST", "/api/work", body="x" * 2048)
+        expect(status == 413, f"worker route body cap status {status}")
+
+        status, _, _ = request("GET", "/api/inline")
+        expect(status == 200, f"worker server unhealthy after body cap {status}")
+
+        # SIGTERM starts drain while a worker is blocked; the in-flight reply must still arrive.
+        drain_result = {}
+
+        def drain_work():
+            try:
+                st, _, bd = request("POST", "/api/work", body="delta")
+                drain_result["status"] = st
+                drain_result["body"] = bd
+            except Exception as exc:  # noqa: BLE001
+                drain_result["error"] = repr(exc)
+
+        drain_thread = threading.Thread(target=drain_work)
+        drain_thread.start()
+        deadline = time.time() + 2.0
+        drain_started = False
+        while time.time() < deadline:
+            _, _, stats = request("GET", "/api/stats")
+            if stats.startswith(b"started=3 "):
+                drain_started = True
+                break
+            time.sleep(0.01)
+        expect(drain_started, "drain worker did not start")
+        rc, _, err = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"workers SIGTERM rc {rc} {err!r}")
+        drain_thread.join(timeout=3.0)
+        expect(not drain_thread.is_alive(), "in-flight worker request did not finish during drain")
+        expect(
+            drain_result.get("status") == 200 and drain_result.get("body") == b"worked delta 3\n",
+            f"in-flight drain result {drain_result}",
+        )
+        print(f"system: workers ok, inline={inline_ms:.1f}ms")
+
+
+def scenario_shards(binary):
+    with Server(binary) as srv:
+        seen = set()
+        for _ in range(32):
+            status, _, body = request("GET", "/", timeout=4.0)
+            expect(status == 200, f"shard status {status} {body!r}")
+            text = body.decode("utf-8", "replace")
+            expect(text.startswith("shard ") and " hits " in text, f"shard body {body!r}")
+            seen.add(text.split()[1])
+        expect(len(seen) >= 2, f"only one shard answered: {seen}")
+        expect(len(seen) <= 4, f"unknown shard ids: {seen}")
+        rc, _, err = srv.stop(signal.SIGTERM)
+        expect(rc == 0, f"shards SIGTERM rc {rc} {err!r}")
+        print(f"system: shards ok, answering={sorted(seen)}")
+
+
+def scenario_supervisor(supervisor_binary, worker_binary):
+    def probe_pid():
+        status, _, body = request("GET", "/", timeout=1.0)
+        expect(status == 200 and body.startswith(b"pid "), f"supervisor probe {status} {body!r}")
+        return int(body.split()[1])
+
+    def collect_pids(deadline_s=3.0):
+        seen = set()
+        deadline = time.time() + deadline_s
+        while time.time() < deadline:
+            try:
+                seen.add(probe_pid())
+            except Exception:  # noqa: BLE001
+                pass
+            if len(seen) >= 2:
+                return seen
+            time.sleep(0.01)
+        return seen
+
+    def stable_fds(pid, settle=0.35):
+        """Minimum fd count over a short settle window (ignores transient probe sockets)."""
+        deadline = time.time() + settle
+        low = 1 << 30
+        while time.time() < deadline:
+            try:
+                low = min(low, len(os.listdir(f"/proc/{pid}/fd")))
+            except OSError:
+                return None
+            time.sleep(0.01)
+        return low
+
+    sup = subprocess.Popen(
+        [str(supervisor_binary), str(worker_binary), str(PORT), "2"],
+        cwd=BUILD_DIR,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    observed = set()
+    try:
+        initial = set()
+        deadline = time.time() + 6.0
+        while time.time() < deadline and len(initial) < 2:
+            expect(sup.poll() is None, f"supervisor exited early rc={sup.returncode}")
+            try:
+                initial.add(probe_pid())
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.02)
+        expect(len(initial) == 2, f"supervisor did not start two workers: {initial}")
+        observed |= initial
+        fd_base = stable_fds(sup.pid)
+
+        # Crash one child and verify the survivor keeps serving while a replacement binds.
+        survivor = sorted(initial)[1]
+        victim = sorted(initial)[0]
+        os.kill(victim, signal.SIGKILL)
+        failures = []
+        stop_hammer = threading.Event()
+        replaced = set()
+
+        def hammer_crash():
+            while not stop_hammer.is_set():
+                try:
+                    pid = probe_pid()
+                    replaced.add(pid)
+                    if pid == victim:
+                        failures.append(f"dead pid answered {pid}")
+                except Exception as exc:  # noqa: BLE001
+                    failures.append(repr(exc))
+                time.sleep(0.01)
+
+        hunter = threading.Thread(target=hammer_crash)
+        hunter.start()
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            if replaced and any(pid != victim and pid != survivor for pid in replaced):
+                break
+            time.sleep(0.02)
+        stop_hammer.set()
+        hunter.join(timeout=2.0)
+        expect(not failures, f"crash restart lost requests: {failures[:3]}")
+        expect(any(pid != victim and pid != survivor for pid in replaced), f"no replacement pid: {replaced}")
+        observed |= replaced
+
+        # Wait for reap/close before sampling supervisor fds.
+        time.sleep(0.1)
+        fd_after_crash = stable_fds(sup.pid)
+        expect(fd_after_crash == fd_base, f"supervisor fd leak after crash: {fd_base}->{fd_after_crash}")
+
+        before_hup = collect_pids()
+        expect(len(before_hup) == 2, f"expected two workers before HUP: {before_hup}")
+        observed |= before_hup
+        roll_failures = []
+        roll_stop = threading.Event()
+        roll_pids = set()
+
+        def hammer_roll():
+            while not roll_stop.is_set():
+                try:
+                    roll_pids.add(probe_pid())
+                except Exception as exc:  # noqa: BLE001
+                    roll_failures.append(repr(exc))
+                time.sleep(0.01)
+
+        roller = threading.Thread(target=hammer_roll)
+        roller.start()
+        os.kill(sup.pid, signal.SIGHUP)
+        deadline = time.time() + 8.0
+        new_pids = set()
+        while time.time() < deadline:
+            new_pids = {pid for pid in roll_pids if pid not in before_hup}
+            if len(new_pids) >= 2:
+                break
+            time.sleep(0.02)
+        roll_stop.set()
+        roller.join(timeout=2.0)
+        expect(len(new_pids) >= 2, f"rolling restart did not replace both workers: {roll_pids}")
+        expect(not roll_failures, f"rolling restart lost requests: {roll_failures[:3]}")
+        observed |= roll_pids
+
+        # Retired workers are reaped and their listening sockets are gone.
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            alive_old = [pid for pid in before_hup if Path(f"/proc/{pid}").exists()]
+            if not alive_old:
+                break
+            time.sleep(0.02)
+        alive_old = [pid for pid in before_hup if Path(f"/proc/{pid}").exists()]
+        expect(not alive_old, f"old workers still alive after rolling restart: {alive_old}")
+        time.sleep(0.1)
+        fd_after_roll = stable_fds(sup.pid)
+        expect(fd_after_roll == fd_base, f"supervisor fd leak after rolling: {fd_base}->{fd_after_roll}")
+
+        sup.send_signal(signal.SIGTERM)
+        out, err = sup.communicate(timeout=10.0)
+        expect(sup.returncode == 0, f"supervisor SIGTERM rc={sup.returncode} {out!r} {err!r}")
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            alive = [pid for pid in observed if Path(f"/proc/{pid}").exists()]
+            if not alive:
+                break
+            time.sleep(0.02)
+        alive = [pid for pid in observed if Path(f"/proc/{pid}").exists()]
+        expect(not alive, f"child worker survived supervisor shutdown: {alive}")
+        print(f"system: supervisor ok, fds={fd_base}, pids={len(observed)}")
+    finally:
+        if sup.poll() is None:
+            try:
+                sup.send_signal(signal.SIGTERM)
+                sup.communicate(timeout=5.0)
+            except Exception:  # noqa: BLE001
+                sup.kill()
+                sup.communicate()
+        for pid in observed:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                pass
+
+
 def main():
     hello = build("example.hello.main", "hello")
     scenario_hello(hello)
@@ -608,6 +884,13 @@ def main():
     print("system: auth ok")
     streaming = build("example.streaming.main", "streaming")
     scenario_streaming(streaming)
+    workers = build("example.workers.main", "workers")
+    scenario_workers(workers)
+    shards = build("example.shards.main", "shards")
+    scenario_shards(shards)
+    sup_worker = build("example.supervisor_server.main", "supervisor_server")
+    sup = build("example.supervisor.main", "supervisor")
+    scenario_supervisor(sup, sup_worker)
     scenario_wire_limits(hello)
     print("system: wire limits ok")
     scenario_drain(hello)
