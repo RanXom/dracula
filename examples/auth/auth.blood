@@ -1,5 +1,5 @@
-/// Bearer-token middleware example. One middleware guards every route, including unmatched
-/// paths, and returns 401 with a `WWW-Authenticate` header when the token fails.
+/// Bearer-token middleware example. The `/secret` group applies one middleware to its routes
+/// and unmatched paths under that prefix, returning 401 with `WWW-Authenticate` on failure.
 namespace example.auth
 
 @derive(std.Json, Eq, Show)
@@ -29,11 +29,13 @@ fn secret(mut c: dracula.Ctx<AuthState>) {
     c.json(200, Secret { message: "classified" })
 }
 
-/// Builds the auth example around one accepted token.
+/// Builds the auth example around one accepted token with group-scoped middleware.
 pub fn build_app(move token: str) -> dracula.App<AuthState> {
     let app = dracula.App.new(AuthState { token })
-    app.use(require_bearer)
-    app.get("/secret", secret)
+    app.group("/secret", { mut g => {
+        g.use(require_bearer)
+        g.get("/", secret)
+    }})
     app
 }
 
