@@ -57,13 +57,84 @@ priv fn prepare_request<S: std.Portable>(mut a: App<S>, wreq: http.WireRequest, 
     req
 }
 
+priv fn select_group<S: std.Portable>(a: App<S>, path: [u8]) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_len: u64 = 0
+    for i in 0..a.groups.len() {
+        let prefix: str = a.groups[i].prefix
+        if prefix_matches_path(path, prefix) && prefix.len() >= best_len {
+            best = .Some(i)
+            best_len = prefix.len()
+        }
+    }
+    best
+}
+
+priv fn select_not_found<S: std.Portable>(a: App<S>, gid: Option<u64>) -> Option<fn(mut Ctx<S>)> {
+    match gid {
+        .Some(i) => if i < a.groups.len() {
+            match a.groups[i].not_found {
+                .Some(handler) => return .Some(handler),
+                .None => (),
+            }
+        },
+        .None => (),
+    }
+    a.not_found
+}
+
+priv fn select_method_not_allowed<S: std.Portable>(a: App<S>, gid: Option<u64>) -> Option<fn(mut Ctx<S>)> {
+    match gid {
+        .Some(i) => if i < a.groups.len() {
+            match a.groups[i].method_not_allowed {
+                .Some(handler) => return .Some(handler),
+                .None => (),
+            }
+        },
+        .None => (),
+    }
+    a.method_not_allowed
+}
+
+priv fn select_error<S: std.Portable>(a: App<S>, gid: Option<u64>) -> Option<fn(mut Ctx<S>)> {
+    match gid {
+        .Some(i) => if i < a.groups.len() {
+            match a.groups[i].error_handler {
+                .Some(handler) => return .Some(handler),
+                .None => (),
+            }
+        },
+        .None => (),
+    }
+    a.error_handler
+}
+
 priv fn default_outcome<S: std.Portable>(mut c: Ctx<S>) {
     let status = c.req.match_status
     if status == 405 {
         let allow = c.req.allow.clone()
-        c.res = http.Response.wrong_method(allow)
+        let custom = c.method_not_allowed
+        match custom {
+            .Some(handler) => {
+                let _ = c.set_header("Allow", allow.clone())
+                c.res = http.Response.text(405, "Method Not Allowed\n")
+                handler(mut c)
+            },
+            .None => {
+                c.res = http.Response.wrong_method(allow)
+            },
+        }
     } else {
-        c.res = http.Response.status(404)
+        let custom = c.not_found
+        match custom {
+            .Some(handler) => {
+                c.res = http.Response.status(404)
+                handler(mut c)
+            },
+            .None => {
+                c.res = http.Response.status(404)
+            },
+        }
     }
 }
 
@@ -78,26 +149,64 @@ pub fn App.respond<S: std.Portable>(mut a: App<S>, wreq: http.WireRequest, rx: [
     let matched = req.match_status == 200
     let route_id = req.route_id.to_u64()
     let started_ms = std.perf.now_ns() / 1_000_000
+    let group_id: Option<u64> = .None
+    if matched && route_id < a.routes.len() {
+        group_id = a.routes[route_id].group_id
+    } else {
+        let path_bytes = http.path_bytes(req.rx.view_of(), req.head)
+        group_id = select_group(a, path_bytes)
+    }
     let state_view: view std.sync.Shared<std.sync.Mutex<S>> = a.state
     let handler: fn(mut Ctx<S>) = if matched && route_id < a.routes.len() {
         a.routes[route_id].handler
     } else {
         { mut c: Ctx<S> => default_outcome<S>(mut c) }
     }
+    let not_found = select_not_found(a, group_id)
+    let method_not_allowed = select_method_not_allowed(a, group_id)
+    let error_handler = select_error(a, group_id)
     let blank: fn(mut Ctx<S>, move Next<S>) = { mut _c: Ctx<S>, move _n: Next<S> => () }
-    let table: [fn(mut Ctx<S>, move Next<S>); 16] = [blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank]
+    let table: [fn(mut Ctx<S>, move Next<S>); 32] = [blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank]
+    let count: u64 = 0
     for i in 0..a.mws.len() {
-        table[i] = a.mws[i]
+        if count < MAX_CHAIN_MIDDLEWARE {
+            table[count] = a.mws[i]
+            count += 1
+        }
+    }
+    if group_id is .Some(gid) && gid < a.groups.len() {
+        for i in 0..a.groups[gid].mws.len() {
+            if count < MAX_CHAIN_MIDDLEWARE {
+                table[count] = a.groups[gid].mws[i]
+                count += 1
+            }
+        }
+    }
+    if matched && route_id < a.routes.len() {
+        for i in 0..a.routes[route_id].mws.len() {
+            if count < MAX_CHAIN_MIDDLEWARE {
+                table[count] = a.routes[route_id].mws[i]
+                count += 1
+            }
+        }
     }
     let c = Ctx {
         req,
         res: http.Response.status(500),
         headers: http.HeaderBuf.new(),
+        not_found,
+        method_not_allowed,
         state: state_view,
         now_ms: started_ms,
     }
-    let next: Next<S> = Next { mws: table, count: a.mws.len(), at: 0, handler }
+    let next: Next<S> = Next { mws: table, count, at: 0, handler }
     next.run(mut c)
+    if c.res.status == 500 {
+        match error_handler {
+            .Some(error_handler) => error_handler(mut c),
+            .None => (),
+        }
+    }
     let base = c.res
     let pending = c.headers
     let response = base.with_headers(move pending)

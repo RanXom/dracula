@@ -11,6 +11,8 @@ pub struct Ctx<S> {
     priv req: http.Request,
     pub res: http.Response,
     priv headers: http.HeaderBuf,
+    priv not_found: Option<fn(mut Ctx<S>)>,
+    priv method_not_allowed: Option<fn(mut Ctx<S>)>,
     pub state: view std.sync.Shared<std.sync.Mutex<S>>,
     pub now_ms: u64,
 }
@@ -88,6 +90,12 @@ pub fn Ctx.wrap<S: std.Portable, E: ToStatus>(mut c: Ctx<S>, result: Result<(), 
             c.res = http.Response.status(code)
         },
     }
+}
+
+/// Computed `Allow` header value for a 405 response, or `""` on other outcomes. Custom 405
+/// handlers can read this while the header is also applied at finalization.
+pub fn Ctx.allow<S: std.Portable>(c: Ctx<S>) -> str {
+    c.req.allow.clone()
 }
 
 /// Request method as a Dracula `Method`. HEAD fallback reports `Head` while the matched route

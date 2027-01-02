@@ -1,0 +1,80 @@
+namespace dracula
+
+priv fn nt_handler(mut c: Ctx<()>) {
+    c.text(200, "named ${c.pattern()}\n")
+}
+
+test "named routes reverse to paths and fill captures" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get_named("home", "/", nt_handler)
+    app.get_named("note.show", "/notes/{id}", nt_handler)
+    app.get_named("files", "/files/*rest", nt_handler)
+    assert app.url("home", []) == .Some("/")
+    assert app.url("note.show", ["42"]) == .Some("/notes/42")
+    assert app.url("note.show", ["a b/c"]) == .Some("/notes/a%20b%2Fc")
+    assert app.url("note.show", ["x?y#z"]) == .Some("/notes/x%3Fy%23z")
+    assert app.url("note.show", ["~ok"]) == .Some("/notes/~ok")
+    assert app.url("files", ["a/b c"]) == .Some("/files/a/b%20c")
+}
+
+test "reverse lookup rejects unknown names and wrong capture counts" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get_named("note.show", "/notes/{id}", nt_handler)
+    app.get_named("pair", "/pairs/{a}/{b}", nt_handler)
+    assert app.url("missing", []) is .None
+    assert app.url("note.show", []) is .None
+    assert app.url("note.show", ["1", "2"]) is .None
+    assert app.url("pair", ["one"]) is .None
+    assert app.url("pair", ["one", "two"]) == .Some("/pairs/one/two")
+}
+
+test "group named routes include the group prefix in reverse lookup" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.group("/api", { mut g => {
+        g.get_named("api.item", "/items/{id}", nt_handler)
+        g.post_named("api.create", "/items", nt_handler)
+    }})
+    assert app.url("api.item", ["7"]) == .Some("/api/items/7")
+    assert app.url("api.create", []) == .Some("/api/items")
+    assert (app.call(.Get, "/api/items/7")?).text() == "named /api/items/{id}\n"
+}
+
+test "duplicate route names fail at build time" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get_named("dup", "/one", nt_handler)
+    app.post_named("dup", "/two", nt_handler)
+    let result: Result<(), BuildError> = try app.finish()
+    match result {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err == BuildError.DuplicateRouteName { name: "dup" }
+            assert err.message() == "duplicate route name 'dup'"
+        },
+    }
+}
+
+test "named routes keep matching stable after another route is added" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.get_named("first", "/first", nt_handler)
+    let built: Result<(), BuildError> = try app.finish()
+    assert built is .Ok(_)
+    app.get_named("second", "/second", nt_handler)
+    assert (app.call(.Get, "/first")?).text() == "named /first\n"
+    assert (app.call(.Get, "/second")?).text() == "named /second\n"
+    assert app.url("first", []) == .Some("/first")
+    assert app.url("second", []) == .Some("/second")
+}
+
+test "route middleware helpers leave free functions intact for named routes" {
+    let app = App.new(())
+    defer App.close(move app)
+    app.route_named("trace", Method.Trace, "/trace/{id}", nt_handler)
+    assert app.url("trace", ["5"]) == .Some("/trace/5")
+    let res = app.call(.Trace, "/trace/5")?
+    assert res.text() == "named /trace/{id}\n"
+}

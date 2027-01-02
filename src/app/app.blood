@@ -6,17 +6,80 @@ priv struct Route<S> {
     method: Method,
     pattern: str,
     handler: fn(mut Ctx<S>),
+    mws: Vec<fn(mut Ctx<S>, move Next<S>)>,
+    group_id: Option<u64>,
 }
 
-/// Application owning routes, middleware, shared state, and a compiled router. Build it with
-/// `App.new`, register routes with `get`/`post`/`route`, add middleware with `use`, then pass it
-/// to `serve` or `call`.
+priv fn route_label(method: Method, pattern: str) -> str {
+    "${method.name()} $pattern"
+}
+
+priv fn group_note<S: std.Portable>(a: App<S>, idx: u64) -> str {
+    if idx < a.routes.len() {
+        match a.routes[idx].group_id {
+            .Some(gid) => if gid < a.groups.len() && a.groups[gid].prefix.len() > 0 {
+                " in group '${a.groups[gid].prefix}'"
+            } else {
+                ""
+            },
+            .None => "",
+        }
+    } else {
+        ""
+    }
+}
+
+priv fn app_conflict<S: std.Portable>(a: App<S>, err: http.RouteConflict) -> BuildError {
+    match err {
+        http.RouteConflict.Duplicate { method, first, second, path } => {
+            let note: str = group_note(a, first)
+            let base: str = route_label(Method.from_http(method) ?? Method.Get, path)
+            let first_label: str = if first < a.routes.len() { route_label(a.routes[first].method, a.routes[first].pattern) } else { base.clone() }
+            let second_label: str = if second < a.routes.len() { route_label(a.routes[second].method, a.routes[second].pattern) } else { base.clone() }
+            let message: str = "duplicate route ${http.method_name(method)} $path$note; $first_label conflicts with $second_label"
+            BuildError.RouteConflict { message }
+        },
+        http.RouteConflict.AmbiguousParam { first, second, first_path, second_path } => {
+            let note: str = group_note(a, first)
+            let message: str = "ambiguous parameter patterns '$first_path' and '$second_path'$note"
+            if second < a.routes.len() {
+                message.push("; conflicts with ${a.routes[second].method.name()} ${a.routes[second].pattern}")
+            }
+            BuildError.RouteConflict { message }
+        },
+        http.RouteConflict.AmbiguousAffix { first, second, first_path, second_path } => {
+            let note: str = group_note(a, first)
+            let message: str = "overlapping affix patterns '$first_path' and '$second_path'$note"
+            if second < a.routes.len() {
+                message.push("; conflicts with ${a.routes[second].method.name()} ${a.routes[second].pattern}")
+            }
+            BuildError.RouteConflict { message }
+        },
+        http.RouteConflict.DuplicateRouteId { id } => BuildError.RouteConflict { message: "duplicate route id $id" },
+        http.RouteConflict.InvalidPattern { index, path, reason } => {
+            let note: str = group_note(a, index)
+            BuildError.RouteConflict { message: "invalid route pattern '$path'$note: $reason" }
+        },
+        http.RouteConflict.BacktrackLimitExceeded { worst_visits, limit } => BuildError.RouteConflict {
+            message: "route table needs $worst_visits visits, above the limit $limit",
+        },
+    }
+}
+
+/// Application owning routes, middleware, shared state, groups, named routes and a compiled
+/// router. Build it with `App.new`, register routes with `get`/`post`/`route` or `group`,
+/// add middleware with `use`, then pass it to `serve` or `call`.
 ///
 /// `App<S>` is linear because it owns `Shared<Mutex<S>>`. Consume it with
 /// `serve`, `serve_with`, `serve_on`, or `close`.
 pub struct App<S> {
     priv routes: Vec<Route<S>>,
     priv mws: Vec<fn(mut Ctx<S>, move Next<S>)>,
+    priv groups: Vec<GroupInfo<S>>,
+    priv names: Vec<NamedRoute>,
+    priv not_found: Option<fn(mut Ctx<S>)>,
+    priv method_not_allowed: Option<fn(mut Ctx<S>)>,
+    priv error_handler: Option<fn(mut Ctx<S>)>,
     priv state: std.sync.Shared<std.sync.Mutex<S>>,
     priv router: Option<http.Router>,
     priv pool: Vec<std.bytes.Bytes>,
@@ -28,6 +91,11 @@ pub fn App.new<S: std.Portable>(move state: S) -> App<S> {
     App {
         routes: [],
         mws: [],
+        groups: [],
+        names: [],
+        not_found: .None,
+        method_not_allowed: .None,
+        error_handler: .None,
         state: std.sync.Shared.new_mutex<S>(move state),
         router: .None,
         pool: [],
@@ -42,7 +110,7 @@ pub fn App.new<S: std.Portable>(move state: S) -> App<S> {
 /// router compiles in `finish`, `call`, or `serve`. Adding a route clears any
 /// compiled router so the next use recompiles.
 pub fn App.route<S: std.Portable>(mut a: App<S>, method: Method, pattern: str, handler: fn(mut Ctx<S>)) {
-    a.routes.push(Route { method, pattern: pattern.clone(), handler })
+    a.routes.push(Route { method, pattern: pattern.clone(), handler, mws: [], group_id: .None })
     a.router = .None
 }
 
@@ -76,12 +144,54 @@ pub fn App.head<S: std.Portable>(mut a: App<S>, pattern: str, handler: fn(mut Ct
     a.route(Method.Head, pattern, handler)
 }
 
+/// Registers a route and a name for reverse lookup with `App.url`. Names are global across the
+/// app; duplicate names fail in `finish`.
+pub fn App.route_named<S: std.Portable>(mut a: App<S>, name: str, method: Method, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route(method, pattern, handler)
+    a.names.push(NamedRoute { name: name.clone(), pattern: pattern.clone() })
+}
+
+/// Registers a named `GET` route.
+pub fn App.get_named<S: std.Portable>(mut a: App<S>, name: str, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route_named(name, Method.Get, pattern, handler)
+}
+
+/// Registers a named `POST` route.
+pub fn App.post_named<S: std.Portable>(mut a: App<S>, name: str, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route_named(name, Method.Post, pattern, handler)
+}
+
+/// Registers a named `PUT` route.
+pub fn App.put_named<S: std.Portable>(mut a: App<S>, name: str, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route_named(name, Method.Put, pattern, handler)
+}
+
+/// Registers a named `PATCH` route.
+pub fn App.patch_named<S: std.Portable>(mut a: App<S>, name: str, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route_named(name, Method.Patch, pattern, handler)
+}
+
+/// Registers a named `DELETE` route.
+pub fn App.delete_named<S: std.Portable>(mut a: App<S>, name: str, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route_named(name, Method.Delete, pattern, handler)
+}
+
+/// Registers a named `HEAD` route.
+pub fn App.head_named<S: std.Portable>(mut a: App<S>, name: str, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route_named(name, Method.Head, pattern, handler)
+}
+
+/// Registers a named `OPTIONS` route.
+pub fn App.options_named<S: std.Portable>(mut a: App<S>, name: str, pattern: str, handler: fn(mut Ctx<S>)) {
+    a.route_named(name, Method.Options, pattern, handler)
+}
+
 /// Registers an `OPTIONS` route.
 pub fn App.options<S: std.Portable>(mut a: App<S>, pattern: str, handler: fn(mut Ctx<S>)) {
     a.route(Method.Options, pattern, handler)
 }
 
-/// Adds one onion middleware function.
+/// Adds one global onion middleware function.
 ///
 /// More than `MAX_MIDDLEWARE` registrations record a build failure that
 /// `finish`, `call`, or `serve` reports.
@@ -93,6 +203,76 @@ pub fn App.use<S: std.Portable>(mut a: App<S>, mw: fn(mut Ctx<S>, move Next<S>))
     }
 }
 
+/// Adds one middleware to an already registered route. `pattern` is the full pattern (including
+/// any group prefix); returns `false` when no route matches. More than `MAX_ROUTE_MIDDLEWARE`
+/// middleware on one route records a build error.
+pub fn App.use_route<S: std.Portable>(mut a: App<S>, method: Method, pattern: str, mw: fn(mut Ctx<S>, move Next<S>)) -> bool {
+    for i in 0..a.routes.len() {
+        if a.routes[i].method == method && a.routes[i].pattern == pattern {
+            if a.routes[i].mws.len() < MAX_ROUTE_MIDDLEWARE {
+                a.routes[i].mws.push(mw)
+            } else if a.build_error is .None {
+                a.build_error = .Some(BuildError.TooManyRouteMiddleware {
+                    route: route_label(method, pattern),
+                    max: MAX_ROUTE_MIDDLEWARE,
+                })
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// Runs `body` with a fresh route group rooted at `prefix`, then merges its routes, group
+/// middleware, custom handlers and named routes into this app.
+pub fn App.group<S: std.Portable>(mut a: App<S>, prefix: str, body: |mut Group<S>| -> ()) {
+    let g: Group<S> = Group.new<S>(prefix)
+    body(mut g)
+    a.add_group(move g)
+}
+
+priv fn App.add_group<S: std.Portable>(mut a: App<S>, move g: Group<S>) {
+    let Group { prefix, routes, mws, names, not_found, method_not_allowed, error_handler, build_error } = move g
+    if build_error is .Some(err) {
+        if a.build_error is .None {
+            a.build_error = .Some(err.clone())
+        }
+    }
+    let gid: u64 = a.groups.len()
+    a.groups.push(GroupInfo {
+        prefix: join_group_path(prefix, "/"),
+        mws,
+        not_found,
+        method_not_allowed,
+        error_handler,
+    })
+    for route in move routes {
+        let owned = route
+        owned.group_id = .Some(gid)
+        a.routes.push(move owned)
+    }
+    for name in move names {
+        a.names.push(move name)
+    }
+    a.router = .None
+}
+
+/// Sets the app-wide custom 404 handler for unmatched paths and paths outside groups with one.
+pub fn App.not_found<S: std.Portable>(mut a: App<S>, handler: fn(mut Ctx<S>)) {
+    a.not_found = .Some(handler)
+}
+
+/// Sets the app-wide custom 405 handler for method mismatches.
+pub fn App.method_not_allowed<S: std.Portable>(mut a: App<S>, handler: fn(mut Ctx<S>)) {
+    a.method_not_allowed = .Some(handler)
+}
+
+/// Sets the app-wide custom 500 error handler. It runs once after middleware when the final
+/// response status is 500.
+pub fn App.error<S: std.Portable>(mut a: App<S>, handler: fn(mut Ctx<S>)) {
+    a.error_handler = .Some(handler)
+}
+
 /// Validates and compiles routes into the internal router. A route conflict fails with a
 /// readable `BuildError` before any socket opens.
 ///
@@ -100,6 +280,13 @@ pub fn App.use<S: std.Portable>(mut a: App<S>, mw: fn(mut Ctx<S>, move Next<S>))
 pub fn App.finish<S: std.Portable>(mut a: App<S>) fails { BuildError } {
     if a.build_error is .Some(err) {
         fail err.clone()
+    }
+    for i in 0..a.names.len() {
+        for j in i + 1..a.names.len() {
+            if a.names[i].name == a.names[j].name {
+                fail BuildError.DuplicateRouteName { name: a.names[i].name.clone() }
+            }
+        }
     }
     if a.router is .Some(_) {
         return
@@ -110,13 +297,13 @@ pub fn App.finish<S: std.Portable>(mut a: App<S>) fails { BuildError } {
         try {
             builder.add(route.method.to_http(), route.pattern, i.to_u32())?
         } catch {
-            err => fail BuildError.route_conflict(err),
+            err => fail app_conflict(a, err),
         }
     }
     let compiled: http.Router = try {
         builder.compile()?
     } catch {
-        err => fail BuildError.route_conflict(err),
+        err => fail app_conflict(a, err),
     }
     a.router = .Some(move compiled)
 }
