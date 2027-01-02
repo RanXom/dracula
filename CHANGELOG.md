@@ -1,5 +1,22 @@
 # Dracula release notes
 
+## v0.3.0 - 2027-01-02
+
+### What changed
+
+- Added route groups: `App.group(prefix, |mut g| ...)` with prefix joining, `Group` route helpers, group middleware, group `route_use`, group custom handlers and group named routes.
+- Added route-scoped middleware via `App.use_route(method, full_pattern, mw)` and `Group.route_use(method, relative_pattern, mw)`, with bounds of 16 global + 8 group + 8 route (32-slot `Next` table).
+- Added app- and group-level custom `not_found`, `method_not_allowed` and `error` handlers; defaults stay unchanged when unset, custom 405 keeps `Allow` and exposes `Ctx.allow()`, error handler runs once on final 500 after middleware.
+- Added named routes (`route_named`/`get_named`/etc.) and reverse lookup `App.url(name, params)` with strict capture counts and percent-encoding; duplicate names fail with `BuildError.DuplicateRouteName`.
+- Enriched route-conflict diagnostics with group prefix, method, full pattern and conflicting route pattern.
+- Refactored `examples/notes/notes.blood` onto a `/notes` group with named routes and `examples/auth/auth.blood` onto a `/secret` group with group-scoped bearer middleware.
+- Updated system auth scenario for group-scoped middleware and notes tests for named reverse lookup.
+
+### Verification
+
+- `blood check .`, `blood test .` (241 tests), `blood lint .` (0 findings), `scripts/audit.sh`.
+- `scripts/release_check.sh`: seeded hardening, fuzz seeds, Go/Python tooling tests, full system suite including notes/auth/notes_effect, microbenchmarks and load smoke.
+
 ## v0.2.0 - 2027-01-01
 
 ### What changed

@@ -1,6 +1,6 @@
 # Public API
 
-This document defines the shipped v0.1 pure surface and the v0.2 effectful bridge. Names and signatures match the code at tag `v0.2.0`; compiler-driven spellings are noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.2.
+This document defines the shipped v0.1 pure surface, the v0.2 effectful bridge and the v0.3 route composition surface. Names and signatures match the code at tag `v0.3.0`; compiler-driven spellings are noted inline (`body_json` inference and `defer App.close` in tests). Everything else stays out of v0.3.
 
 ## Hello server
 
@@ -29,12 +29,13 @@ The user adds one dependency (`dracula`) and grants whatever its manifest asks f
 
 | Type | Purpose |
 |---|---|
-| `dracula.App<S>` | Route table, middleware list, shared state, compiled router. Consumed by `serve` or `close`. |
+| `dracula.App<S>` | Route table, global middleware list, route groups, named routes, custom handlers, shared state, compiled router. Consumed by `serve` or `close`. |
+| `dracula.Group<S>` | Scoped builder passed to `App.group`: prefixes routes, collects group middleware, named routes and custom handlers. |
 | `dracula.Ctx<S>` | Per-request view: request readers, response writers, shared state handle. |
 | `dracula.Next<S>` | Continuation passed to middleware; `next.run(mut c)` continues the chain. |
 | `dracula.Config` | Server limits and binding options. |
 | `dracula.Method` | Own method enum: `Get`, `Head`, `Post`, `Put`, `Delete`, `Patch`, `Options`, `Trace`, `Query`. `Connect` stays out because `pkg/http` refuses CONNECT with 501 before a handler runs. |
-| `dracula.BuildError` | Route conflict, too many middleware, or other startup validation failure. |
+| `dracula.BuildError` | Route conflict (including group context), middleware limits for global/group/route layers, duplicate route name, or other startup validation failure. |
 | `dracula.ToStatus` | Trait mapping an error value to an HTTP status code. |
 | `dracula.BadJson` | Failure type for `Ctx.body_json<T>()` and `TestResponse.json<T>()`; maps to 422. |
 | `dracula.TestResponse` | Owned response returned by `App.call`; status, headers, bytes, text, JSON decode. |
@@ -47,7 +48,12 @@ Users do not import `pkg/http` for the common path. The raw response field remai
 let app = dracula.App.new(move state)                         // App<S>
 app.get(pattern, handler)                                      // also post, put, patch, delete, head, options
 app.route(method, pattern, handler)                            // any dracula.Method
-app.use(middleware)                                            // onion middleware, registration order
+app.group(prefix, |mut g| { ... })                             // route group: prefix, middleware, handlers, names
+app.use(middleware)                                            // global onion middleware, registration order
+app.use_route(method, pattern, middleware)                     // one route-scoped middleware; route must exist
+app.not_found(handler)                                         // also method_not_allowed, error
+app.route_named(name, method, pattern, handler)                // named route for App.url
+app.url(name, params)?                                         // reverse a named route
 app.finish()?                                                  // validate and compile; idempotent before serve
 app.call(method, target, headers = "", body = "")?             // in-memory request, returns TestResponse
 app.close()                                                    // release state without serving
@@ -62,7 +68,8 @@ Rules:
 - `app.get("/users/{id}", handler)` uses `pkg/http` router syntax: `{name}` captures one segment, inline affixes like `/{id}.json` work, and `*rest` captures the trailing path. Static segments win over params, params win over wildcards, regardless of registration order.
 - Duplicate or ambiguous route patterns fail in `finish`, `call`, or `serve` with `BuildError`. Registration stays fail-free so building an app reads like configuration.
 - Register routes before the first `call` or `serve` in normal use. Adding a route after compilation clears the compiled router; the next `call`, `finish`, or `serve` compiles again. Tests cover that invalidation.
-- `app.use` accepts at most 16 middleware. Exceeding the cap fails in `finish`/`serve` with `BuildError.TooManyMiddleware`; no allocation or recursion grows without a bound.
+- `app.use` accepts at most 16 global middleware. Each group accepts at most 8 (`MAX_GROUP_MIDDLEWARE`) and each route at most 8 (`MAX_ROUTE_MIDDLEWARE`), so an effective chain is bounded by 32 (`MAX_CHAIN_MIDDLEWARE`). Overflow fails in `finish` with `TooManyMiddleware`, `TooManyGroupMiddleware`, or `TooManyRouteMiddleware`; no allocation or recursion grows without a bound.
+- `app.route_named`/`app.get_named` and group equivalents record a name; duplicate names fail in `finish` with `BuildError.DuplicateRouteName`.
 - `dracula.serve` consumes the app, compiles it if needed, opens the listener (`SO_REUSEPORT` when configured), watches SIGINT and SIGTERM, serves with `pkg/http`'s handler shell, drains in-flight work for `drain_ms`, and releases state.
 - `dracula.serve_on` serves a caller-owned listener with `http.serve_handler` and the limits in `config`. It stops when the enclosing task scope is cancelled, which makes real-socket tests deterministic. It needs `std.sys.Net`, `std.sys.Poll`, and `std.sys.Clock`, with no signal service. Pass `Config.default()` when defaults fit.
 
@@ -134,9 +141,49 @@ app.use(require_token)
 - Type: `fn(mut Ctx<S>, move Next<S>)`.
 - `next.run(mut c)` runs the rest of the chain and the route handler. Code before the call runs on the way in; code after it runs on the way out.
 - A middleware short-circuits by returning without calling `next.run`. Its response stands.
-- Middleware also wraps `404` and `405` replies; security headers and logging see every outcome.
-- Order is registration order: the first `app.use` is outermost. The chain stores function pointers in a fixed-size table; `Next` copies at most 16 pointers and one index, with no heap allocation.
+- Middleware also wraps `404` and `405` replies; security headers and logging see every outcome. Group middleware wraps routes in its group and unmatched paths under the group prefix; route middleware wraps only its route.
+- Order is outermost to innermost: global `app.use` (registration order), group `g.use` (registration order), route middleware (`app.use_route`/`g.route_use` registration order), then the handler or custom 404/405 outcome. On the way out the order reverses.
+- The chain stores function pointers in a fixed-size table; `Next` copies at most 32 pointers and one index, with no heap allocation.
 - `Next.run` borrows `Next`, so the compiler does not block a second call. Calling it twice runs the rest of the chain twice. Treat it as one-shot; tests and docs state the rule.
+
+## Route groups, named routes and custom handlers (v0.3)
+
+```blood
+app.group("/api", { mut g => {
+    g.use(require_token)
+    g.not_found(api_missing)
+    g.method_not_allowed(api_method)
+    g.error(api_error)
+    g.get_named("api.notes.list", "/notes", list_notes)
+    g.get_named("api.notes.show", "/notes/{id}", show_note)
+    g.post_named("api.notes.create", "/notes", create_note)
+}})
+
+app.get("/secret", secret)
+app.use_route(.Get, "/secret", audit)
+
+app.get_named("home", "/", home)
+let path = app.url("api.notes.show", ["7"])?   // Some("/api/notes/7")
+app.not_found(app_missing)
+app.method_not_allowed(app_method)
+app.error(app_error)
+```
+
+### Groups
+
+- `App.group(prefix, body)` runs `body` with a fresh `Group<S>`. `Group` exposes `route`, `get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `use`, `route_use`, `route_named`/`*_named`, `not_found`, `method_not_allowed` and `error`. Patterns are relative to the group prefix and join like `pkg/http` mount prefixes: `"/api"` + `"/"` -> `"/api"`, `"/api/"` + `"/x"` -> `"/api/x"`, `"/"` + `"/x"` -> `"/x"`.
+- Group routes keep full patterns in `c.pattern()` (for example `/api/notes/{id}`) and keep registration order as stable route ids. Group middleware runs for every route in the group and for unmatched paths under its prefix (segment boundary: `/api` matches `/api` and `/api/x`, not `/apix`). The longest matching group prefix selects the group for unmatched paths.
+- Route middleware is attached after registration with `app.use_route(method, full_pattern, mw)` or `g.route_use(method, relative_pattern, mw)`. Both return `false` when no matching route exists. There is no stored-chain mutation after `finish`; add routes/middleware before the first call or serve.
+- Group middleware accepts 8 functions, route middleware accepts 8, and global `app.use` accepts 16. Each layer reports its own `BuildError` variant and scope name when exceeded.
+- Named routes use global names; group named routes store the full prefixed pattern. `App.url(name, params)` requires a `[str]` parameter slice, fills `{capture}` and `*rest` in pattern order, percent-encodes values (slash stays literal only for `*rest`), and returns `None` for unknown names or a mismatched capture count. Duplicate names fail in `finish`.
+- `BuildError` route conflicts include the group prefix when present, method, full path and the conflicting route pattern (including normalized duplicate parameter patterns such as `/api/users/{id}` and `/api/users/{name}`).
+
+### Custom outcomes and errors
+
+- `app.not_found(handler)`, `method_not_allowed(handler)` and `error(handler)` set app-wide handlers; the same methods on a group override them for that group's routes and unmatched paths under its prefix. Without a custom handler, default `404 Not Found` / `405 Method Not Allowed` bodies and `Allow` header stay unchanged.
+- Custom 404/405 handlers receive `Ctx` inside the middleware chain. For a custom 405 the `Allow` value is applied as a pending header and readable through `c.allow()`; the handler may replace status/body. Middleware wraps these outcomes like route responses.
+- The error handler runs once after the middleware chain when the final status is `500`, including a handler that never wrote a response. It receives `Ctx` with the current 500 response and may replace it; it is not called recursively if it leaves 500. Group error handlers override app error handlers for their routes.
+- Per-route body limits are not part of v0.3; use the global `Config.max_body` or `pkg/http` directly.
 
 ## Request readers on `Ctx`
 
@@ -194,14 +241,14 @@ Raw escape hatch: `c.res` is an `http.Response` for users who depend on `http` d
 |---|---|
 | No route matches | `404 Not Found`, plain text, still runs middleware |
 | Path matches, method does not | `405 Method Not Allowed` with `Allow`, still runs middleware |
-| Handler leaves response untouched | `500 Internal Server Error` |
+| Handler leaves response untouched | `500 Internal Server Error`, or custom `app.error`/group error handler if set |
 | Body over `max_body` | `413` written by `pkg/http` before the handler runs |
 | Header bytes over 8 KiB, or more than 32 headers | `414` for oversized target, otherwise `431`, from `pkg/http` |
 | Malformed request or ambiguous framing | `400` and connection close, from `pkg/http` |
 | Handler calls `wrap` with mapped failure | Status from `ToStatus`, standard reason phrase |
 | Runtime trap in handler | Process exits 101; run under a supervisor |
 
-Custom 404/405 handlers, error-body customization, and JSON problem envelopes are post-v0.1 items. The raw response field covers them today with a helper handler.
+Custom 404/405/error handlers are available on apps and route groups (v0.3). JSON problem envelopes and custom error-body formats remain user code or a future release.
 
 ## Server configuration
 
