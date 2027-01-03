@@ -1,0 +1,120 @@
+/// Streaming and real-time example over the pkg/http Exchange bridge: Pull chunks, SSE
+/// fan-out with bounded queues, and WebSocket upgrade handoff, all under an auth wrapper and
+/// an `/api` route group.
+namespace example.streaming
+
+priv const TOPIC: str = "events"
+priv const TOKEN: str = "stream-secret"
+priv const SSE_QUEUE_BYTES: u64 = 4096
+priv const WS_MAX_FRAME: u64 = 4096
+
+priv layer StreamAuth: http.Exchange needs { http.Exchange } {
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if meta.match_status == 200u16 {
+            let expected: str = "Bearer stream-secret"
+            if (req.header("Authorization") ?? "") != expected {
+                return http.ExchangeHeadVerdict.Reply(http.Response.text(401u16, "unauthorized\n"))
+            }
+        }
+        http.Exchange.check_head(meta, req)
+    }
+    ..
+}
+
+priv layer StreamingExample: http.Exchange needs { http.SseHub, std.sys.Net } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.push_prefix("/api")?
+        b.add(.Get, "/chunks", 0u32)?
+        b.add_stream(.Get, "/events", 1u32)?
+        b.add(.Get, "/notify", 2u32)?
+        b.add(.Get, "/notify-big", 3u32)?
+        b.add(.Get, "/subscribers", 4u32)?
+        b.add(.Get, "/ws", 5u32, http.RoutePolicy { route_kind: http.RouteKind.Upgrade })?
+        let _ = b.pop_prefix()
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        match req.route_id() {
+            0u32 => {
+                let head: http.ResponseHead = (try http.ResponseHead.ok().with_content_type("text/plain")).ok() ?? http.ResponseHead.ok()
+                http.Outcome.Pull { head: move head, flight: http.FlightId.new(1u64) }
+            },
+            1u32 => {
+                if !http.SseHub.subscribe(meta.conn_id, TOPIC) {
+                    return http.Outcome.Reply(http.Response.text(503u16, "subscriber busy\n"))
+                }
+                http.Outcome.Sse {
+                    head: http.ResponseHead.sse(),
+                    config: dracula.sse_config(SSE_QUEUE_BYTES, 15_000u64, 10_000u64),
+                    flight: http.FlightId.new(2u64),
+                }
+            },
+            2u32 => {
+                let sent: u64 = http.SseHub.publish(TOPIC, http.SseFrame { event: "update", id: "1", data: "hello from streaming" })
+                http.Outcome.Reply(http.Response.text(200u16, "published $sent\n"))
+            },
+            3u32 => {
+                let big: str = std.text.repeat("x", 16_384u64)
+                let sent: u64 = http.SseHub.publish(TOPIC, http.SseFrame { event: "big", id: "2", data: move big })
+                http.Outcome.Reply(http.Response.text(200u16, "published $sent\n"))
+            },
+            4u32 => {
+                let count: u64 = http.SseHub.subscriber_count(TOPIC)
+                http.Outcome.Reply(http.Response.text(200u16, "subscribers $count\n"))
+            },
+            5u32 => {
+                match dracula.websocket_accept(req) {
+                    .Some(head) => http.Outcome.Upgrade { head, flight: http.FlightId.new(5u64) },
+                    .None => http.Outcome.Reply(http.Response.text(400u16, "bad websocket handshake\n")),
+                }
+            },
+            _ => http.Outcome.Reply(http.Response.status(404u16)),
+        }
+    }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if flight.raw() == 1u64 {
+            out.push_str("chunk-one\n")
+            out.push_str("chunk-two\n")
+            out.push_str("chunk-three\n")
+        }
+        http.PullStep.Done
+    }
+
+    fn on_upgrade(_meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
+        let duplex: http.Duplex = http.Duplex.from_detached(move detached)
+        let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+        let (d2, flow): (http.Duplex, http.DuplexFlow) = duplex.read(mut rx, WS_MAX_FRAME)
+        let d3: http.Duplex = d2
+        if flow is http.DuplexFlow.Moved { .. } {
+            match http.ws_decode_frame(rx.view_of(), WS_MAX_FRAME) {
+                http.WsDecoded.Frame { frame, .. } => {
+                    if frame.opcode == http.WS_OPCODE_TEXT || frame.opcode == http.WS_OPCODE_BINARY {
+                        let reply: std.bytes.Bytes = http.ws_encode_frame(true, frame.opcode, frame.payload.view_of(), .None)
+                        let (d4, _) = d3.write(reply.view_of())
+                        d4.close()
+                        return .None
+                    }
+                },
+                _ => (),
+            }
+        }
+        d3.close()
+        .None
+    }
+}
+
+pub fn main() fails { std.sys.IoError, dracula.BuildError } {
+    let key: std.crypto.SipKey = std.crypto.SipKey.from_bytes([9u8; 16])
+    provide {
+        std.sys.Host,
+        http.SseHub.MemoryWithKey(key, http.SseHubConfig { max_pending_per_conn: 64u64 }),
+        http.Ticker.None,
+        http.WorkerLane.None,
+        http.PipeLane.None,
+        StreamingExample,
+        StreamAuth,
+    } {
+        dracula.serve_streaming()?
+    }
+}
